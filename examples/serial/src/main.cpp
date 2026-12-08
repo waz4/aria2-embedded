@@ -4,6 +4,7 @@
 //   magnet:?xt=...     adds a magnet link (downloads every file)
 //   /sd/x.torrent      adds a .torrent file from the card
 //   p <gid> / r <gid>  pauses / resumes
+//   x <gid>            removes it, and deletes its files
 //   q                  stops the engine cleanly (do it before pulling the power)
 #include <Arduino.h>
 #include <WiFi.h>
@@ -47,6 +48,7 @@ static void command(String line) {
   else if (line.startsWith("/")) engine::add_torrent(line.c_str(), false);
   else if (line.startsWith("p ")) engine::pause(line.substring(2).c_str());
   else if (line.startsWith("r ")) engine::resume(line.substring(2).c_str());
+  else if (line.startsWith("x ")) engine::remove(line.substring(2).c_str(), true);  // and its files
   else if (line == "q") {
     engine::stop();
     while (!engine::stopped()) delay(50);
@@ -108,7 +110,7 @@ void loop() {
   }
 
   static uint32_t last = 0;
-  if (millis() - last > 5000) {
+  if (!engine::stopped() && millis() - last > 5000) {  // after q, nothing changes any more
     last = millis();
     print_snapshot();
   }

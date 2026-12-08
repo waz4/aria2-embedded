@@ -662,6 +662,9 @@ static void handle(const Ev &v) {
     aria2::removeDownload(session, v.gid, true);
     return;
   }
+  // select-file takes effect when the download (re)starts, so the counts the
+  // snapshot cached before that are the old choice: count again.
+  if (v.ev == aria2::EVENT_ON_DOWNLOAD_START) e->files = e->picked = -1;
   if (v.ev == aria2::EVENT_ON_DOWNLOAD_COMPLETE && e->meta) {
     aria2::DownloadHandle *dh = aria2::getDownloadHandle(session, v.gid);
     if (!dh) return;
@@ -831,7 +834,29 @@ static void publish() {
 
 // ---- The task -----------------------------------------------------------------
 
+// aria2 saves a torrent that came from a magnet as that magnet, under the
+// magnet's GID, while the list has moved on to the torrent's own GID. Brought
+// back, the magnet runs beside the torrent the list re-adds from its saved
+// file, and aria2 refuses that one as a second copy (error 12). So whatever
+// session.txt brought back that the list doesn't have goes, before anything runs.
+static void drop_ghosts() {
+  FILE *f = fopen(SESSION, "r");
+  if (!f) return;
+  char line[512];
+  while (fgets(line, sizeof line, f)) {
+    const char *g = strstr(line, " gid=");
+    if (!g || g != line) continue;
+    std::string hex(g + 5);
+    while (!hex.empty() && (hex.back() == '\n' || hex.back() == '\r')) hex.pop_back();
+    if (hex.size() != 16 || entry(hex)) continue;
+    A2E_LOG("[engine] dropping %s from the session: not on the list\n", hex.c_str());
+    aria2::removeDownload(session, gid_of(hex), true);
+  }
+  fclose(f);
+}
+
 static void bring_back() {
+  drop_ghosts();
   // Unfinished torrents aria2's session file did not restore come back from their source.
   bool changed = false;
   for (Entry &e : entries) {

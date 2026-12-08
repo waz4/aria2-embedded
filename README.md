@@ -94,7 +94,11 @@ with the Debian netinst magnet, trimmed (seconds since boot on the left):
 The file list came 27 s after adding (event 4), the download took over under a
 new GID, and once the 3 MB RAM disk was full aria2 stopped it, as it should.
 The example now also prints each torrent's peers and, for an error, aria2's
-code (9 is "disk full"). With an SD card it runs to the end.
+code (9 is "disk full"). With an SD card it runs to the end: Cosmos Laundromat
+(220 MB, Blender's open film) took about a minute to get its file list, came in
+at 180–340 KB/s and went on to seed; copied off the card, all 843 pieces match
+the torrent's hashes. Pause and resume, a clean `q` stop (1–4 s), and picking up
+again after a reset work there too.
 
 ## Use it in your project
 
