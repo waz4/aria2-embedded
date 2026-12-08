@@ -34,7 +34,10 @@ static void print_snapshot() {
                 s.sd_free >> 20, (unsigned)s.list.size());
   for (const auto &t : s.list) {
     const int pct = t.total ? (int)(t.done * 100 / t.total) : 0;
-    Serial.printf("   %s %-11s %3d%%  %s\n", t.gid.c_str(), state_name(t.state), pct, t.name.c_str());
+    Serial.printf("   %s %-11s %3d%%  %3d peers  %s", t.gid.c_str(), state_name(t.state), pct, t.peers, t.name.c_str());
+    if (t.state == engine::State::Error)  // aria2's exit code: 9 is "disk full"
+      Serial.printf("  (error %d%s)", t.error, t.error == 9 ? ": disk full" : "");
+    Serial.println();
   }
 }
 

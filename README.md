@@ -79,7 +79,22 @@ cp include/secrets.example.h include/secrets.h
 pio run -e esp32s3_devkit -t upload -t monitor
 ```
 
-Then paste a magnet link and press Enter.
+Then paste a magnet link and press Enter. Here is a run on the `ramdisk` build
+with the Debian netinst magnet, trimmed (seconds since boot on the left):
+
+```
+ 15.5 [engine] add magnet:?xt=urn:btih:e75a1a6b…&dn=debian-13.8.0-amd64-netinst.iso -> b8286f7c88fe39c0
+ 19.2    b8286f7c88fe39c0 metadata      0%  debian-13.8.0-amd64-netinst.iso
+ 42.9 [engine] event 4 b8286f7c88fe39c0
+ 44.2    97190b6e8356611c downloading   0%  debian-13.8.0-amd64-netinst.iso
+ 74.2 -- down 162 KB/s, up 0 KB/s, 2 MB free, 1 torrents
+ 89.1    97190b6e8356611c error         0%  debian-13.8.0-amd64-netinst.iso
+```
+
+The file list came 27 s after adding (event 4), the download took over under a
+new GID, and once the 3 MB RAM disk was full aria2 stopped it, as it should.
+The example now also prints each torrent's peers and, for an error, aria2's
+code (9 is "disk full"). With an SD card it runs to the end.
 
 ## Use it in your project
 
@@ -100,15 +115,38 @@ whose file structures differ from the exFAT build's.
 
 ## Measured on an ESP32-S3
 
-| | internal RAM | PSRAM |
+On a Waveshare ESP32-S3-Touch-AMOLED-1.8 (8 MB PSRAM), exFAT microSD, home
+2.4 GHz Wi-Fi. The full write-up, with method, is in ESPTorrent's
+[docs/measurements.md](https://github.com/<you>/ESPTorrent/blob/main/docs/measurements.md).
+
+| Download speed | |
+|---|---|
+| Debian 13.8 netinst (758 MB), 6 peers | **170–300 KB/s** sustained |
+| Magnet to file list (Debian tracker only) | ~3 min |
+| Hard reset at 73 % | back downloading in ~2 min, at the same progress |
+
+| Memory | internal RAM | PSRAM |
 |---|---|---|
 | aria2 initialised + task stack | ~34 KB | 0 |
 | session with DHT on | ~10 KB | ~32 KB |
 | one magnet waiting for metadata | ~4 KB | ~20 KB |
+| ESPTorrent downloading, display and web server on | ~100 KB free | ~6 MB free |
 
-Flash: about 2.2 MB. With real peers, internal RAM stays around 155 KB free with
-a display running, and PSRAM use is in the low megabytes. How the port works,
-and the bugs it took, are in [docs/esp32-s3-notes.md](docs/esp32-s3-notes.md).
+Flash: `examples/serial` is a 3.0 MB firmware. How the port works, and the bugs
+it took, are in [docs/esp32-s3-notes.md](docs/esp32-s3-notes.md).
+
+### What limits the speed
+
+Not the CPU: the network stack's build settings in the prebuilt Arduino-ESP32
+libraries.
+
+- **16 sockets in all** (`CONFIG_LWIP_MAX_SOCKETS`). Peers, the listening
+  socket, DHT, trackers and your own web server share them. A second torrent
+  seeding to 7 peers left a download 1 peer and 45 KB/s; with the seeding
+  stopped it had 6 peers and 170 KB/s a minute later. Keep `max_peers` and the
+  number of running torrents low, or rebuild the framework with more sockets.
+- **A 5.7 KB TCP window** (`CONFIG_LWIP_TCP_WND_DEFAULT`), so each peer gives
+  30–60 KB/s at internet round-trip times. Speed comes from the number of peers.
 
 ## Other microcontrollers
 

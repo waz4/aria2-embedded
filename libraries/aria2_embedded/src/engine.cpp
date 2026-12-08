@@ -271,7 +271,7 @@ bool files(const std::string &gid, std::vector<File> &out) {
 // ---- Work that waits on aria2 (aria2 task) -----------------------------------
 
 struct Later {
-  enum { Reselect, DeleteWhenGone, SeedWhenGone } what;
+  enum { Reselect, DeleteWhenGone, SeedWhenGone, Unpause } what;
   std::string gid, arg;
   bool start = false;
   uint32_t since = now_ms();
@@ -330,7 +330,12 @@ static void run_later() {
     bool found;
     auto s = status_of(l.gid, found);
     bool finished = false;
-    if (l.what == Later::Reselect) {
+    if (l.what == Later::Unpause) {
+      // A resume that came while aria2 was still pausing (telling the trackers):
+      // unpauseDownload only takes a download once it is paused.
+      if (s == aria2::DOWNLOAD_PAUSED) aria2::unpauseDownload(session, gid_of(l.gid));
+      finished = s != aria2::DOWNLOAD_ACTIVE || !found || now_ms() - l.since > 15000;
+    } else if (l.what == Later::Reselect) {
       if (!found || s == aria2::DOWNLOAD_REMOVED || s == aria2::DOWNLOAD_ERROR || s == aria2::DOWNLOAD_COMPLETE) {
         finished = true;
       } else if (s == aria2::DOWNLOAD_PAUSED || s == aria2::DOWNLOAD_WAITING) {
@@ -489,12 +494,18 @@ static void carry_out(Cmd &c) {
       break;
     }
     case Kind::Pause:
+      for (size_t i = 0; i < later.size();)  // a resume waiting on an earlier pause is overtaken
+        if (later[i].what == Later::Unpause && later[i].gid == c.gid) later.erase(later.begin() + i);
+        else i++;
       aria2::pauseDownload(session, g);
       break;
-    case Kind::Resume:
+    case Kind::Resume: {
       if (e) e->choosing = false;
-      aria2::unpauseDownload(session, g);
+      bool found;
+      if (aria2::unpauseDownload(session, g) != 0 && status_of(c.gid, found) == aria2::DOWNLOAD_ACTIVE)
+        later.push_back({Later::Unpause, c.gid});  // still pausing: resume once it has
       break;
+    }
     case Kind::Retry: {
       if (!e) break;
       aria2::removeDownload(session, g, true);
@@ -635,7 +646,22 @@ static void handle(const Ev &v) {
   const std::string hex = aria2::gidToHex(v.gid);
   Entry *e = entry(hex);
   A2E_LOG("[engine] event %d %s%s\n", (int)v.ev, hex.c_str(), e ? "" : " (not on the list)");
-  if (!e) return;
+  if (!e) {
+    // A download the list doesn't have: session.txt is saved every 30 s, so
+    // after a power cut it can bring back a magnet whose torrent the list
+    // already has under its new GID. Left running, it takes sockets and makes
+    // aria2 refuse the real one as a second copy. A magnet's own follow-up is
+    // not one of those: the list moves to it on the magnet's completion.
+    if (v.ev != aria2::EVENT_ON_DOWNLOAD_START) return;
+    aria2::DownloadHandle *dh = aria2::getDownloadHandle(session, v.gid);
+    if (!dh) return;
+    const aria2::A2Gid from = dh->getFollowing();
+    aria2::deleteDownloadHandle(dh);
+    if (from && entry(aria2::gidToHex(from))) return;
+    A2E_LOG("[engine] dropping %s: not on the list\n", hex.c_str());
+    aria2::removeDownload(session, v.gid, true);
+    return;
+  }
   if (v.ev == aria2::EVENT_ON_DOWNLOAD_COMPLETE && e->meta) {
     aria2::DownloadHandle *dh = aria2::getDownloadHandle(session, v.gid);
     if (!dh) return;
@@ -861,6 +887,25 @@ static void task(void *) {
       {"auto-save-interval", "60"},
       {"summary-interval", "0"},
   };
+  // Settings sent before aria2 is up (seeding, running at once) go into its
+  // starting options: downloads brought back from session.txt take those, and
+  // a changeGlobalOption afterwards would not reach them.
+  {
+    std::lock_guard<std::mutex> g(lock);
+    for (const Cmd &c : cmds) {
+      if (c.kind == Kind::Seeding) {
+        char r[16];
+        snprintf(r, sizeof r, "%.1f", c.f > 0 ? c.f : 1.0f);
+        for (auto &kv : opts) {
+          if (kv.first == "seed-time") kv.second = c.f > 0 ? SEED_FOREVER : "0";
+          if (kv.first == "seed-ratio") kv.second = r;
+        }
+      } else if (c.kind == Kind::Running) {
+        for (auto &kv : opts)
+          if (kv.first == "max-concurrent-downloads") kv.second = std::to_string(c.a);
+      }
+    }
+  }
   struct stat st;
   if (stat(SESSION, &st) == 0) opts.push_back({"input-file", SESSION});
   session = aria2::sessionNew(opts, cfg);
