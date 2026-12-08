@@ -1,0 +1,18 @@
+{
+  "name": "aria2_embedded",
+  "version": "0.1.0",
+  "description": "A BitTorrent engine for microcontrollers: aria2 in its own task, a persistent torrent list, a snapshot for UIs, SD card (FAT32/exFAT) and RAM-disk storage. ESP32-S3 with PSRAM.",
+  "keywords": ["bittorrent", "torrent", "aria2", "esp32", "esp32-s3", "magnet", "dht", "exfat", "sd-card"],
+  "license": "GPL-2.0-or-later",
+  "frameworks": ["arduino", "espidf"],
+  "platforms": ["espressif32"],
+  "dependencies": [
+    {"name": "aria2"},
+    {"name": "fatfs_exfat"}
+  ],
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src",
+    "libArchive": false
+  }
+}

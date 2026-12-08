@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+.DS_Store
+__pycache__/
+# aria2's own sources, fetched and patched by libraries/aria2/fetch_aria2.sh
+libraries/aria2/upstream/
+# Wi-Fi for the examples
+examples/*/include/secrets.h
