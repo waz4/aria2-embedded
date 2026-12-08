@@ -8,7 +8,7 @@ Tested on the **ESP32-S3 with 8 MB of PSRAM**. Magnet links, DHT, trackers,
 peer exchange, seeding to a ratio, speed limits, and downloads straight to an
 SD card: FAT32, or exFAT for files of any size.
 
-It is the engine behind [ESPTorrent](https://github.com/<you>/ESPTorrent), a
+It is the engine behind [ESPTorrent](https://github.com/waz4/ESPTorrent), a
 pocket torrent box with a touch screen.
 
 ```cpp
@@ -60,46 +60,6 @@ void loop() {
   trackers and closes the files in a few seconds, so power-off and SD eject
   are safe.
 
-## Try it
-
-The [`examples/serial`](examples/serial) program takes magnet links over USB and
-prints progress. You need [PlatformIO](https://platformio.org/install) and an
-ESP32-S3 with PSRAM. An SD card is optional; the `ramdisk` environment uses 3 MB
-of PSRAM instead.
-
-```bash
-cd examples/serial
-```
-
-```bash
-cp include/secrets.example.h include/secrets.h
-```
-
-```bash
-pio run -e esp32s3_devkit -t upload -t monitor
-```
-
-Then paste a magnet link and press Enter. Here is a run on the `ramdisk` build
-with the Debian netinst magnet, trimmed (seconds since boot on the left):
-
-```
- 15.5 [engine] add magnet:?xt=urn:btih:e75a1a6b…&dn=debian-13.8.0-amd64-netinst.iso -> b8286f7c88fe39c0
- 19.2    b8286f7c88fe39c0 metadata      0%  debian-13.8.0-amd64-netinst.iso
- 42.9 [engine] event 4 b8286f7c88fe39c0
- 44.2    97190b6e8356611c downloading   0%  debian-13.8.0-amd64-netinst.iso
- 74.2 -- down 162 KB/s, up 0 KB/s, 2 MB free, 1 torrents
- 89.1    97190b6e8356611c error         0%  debian-13.8.0-amd64-netinst.iso
-```
-
-The file list came 27 s after adding (event 4), the download took over under a
-new GID, and once the 3 MB RAM disk was full aria2 stopped it, as it should.
-The example now also prints each torrent's peers and, for an error, aria2's
-code (9 is "disk full"). With an SD card it runs to the end: Cosmos Laundromat
-(220 MB, Blender's open film) took about a minute to get its file list, came in
-at 180–340 KB/s and went on to seed; copied off the card, all 843 pieces match
-the torrent's hashes. Pause and resume, a clean `q` stop (1–4 s), and picking up
-again after a reset work there too.
-
 ## Use it in your project
 
 Put this repository beside your project (or add it as a git submodule) and point
@@ -121,13 +81,15 @@ whose file structures differ from the exFAT build's.
 
 On a Waveshare ESP32-S3-Touch-AMOLED-1.8 (8 MB PSRAM), exFAT microSD, home
 2.4 GHz Wi-Fi. The full write-up, with method, is in ESPTorrent's
-[docs/measurements.md](https://github.com/<you>/ESPTorrent/blob/main/docs/measurements.md).
+[docs/measurements.md](https://github.com/waz4/ESPTorrent/blob/main/docs/measurements.md).
 
-| Download speed | |
+| Downloads | |
 |---|---|
-| Debian 13.8 netinst (758 MB), 6 peers | **170–300 KB/s** sustained |
-| Magnet to file list (Debian tracker only) | ~3 min |
-| Hard reset at 73 % | back downloading in ~2 min, at the same progress |
+| Download speed, about 6 peers | **170–300 KB/s** sustained |
+| Magnet link to file list | 30 s to 3 min, depending on the swarm |
+| After a reset or power cut | downloading again in ~2 min, losing at most the last minute of progress |
+| Integrity check before seeding again | ~1.5 MB/s from the card |
+| `stop()`: lists saved, trackers told, files closed | 1–4 s |
 
 | Memory | internal RAM | PSRAM |
 |---|---|---|
@@ -135,6 +97,13 @@ On a Waveshare ESP32-S3-Touch-AMOLED-1.8 (8 MB PSRAM), exFAT microSD, home
 | session with DHT on | ~10 KB | ~32 KB |
 | one magnet waiting for metadata | ~4 KB | ~20 KB |
 | ESPTorrent downloading, display and web server on | ~100 KB free | ~6 MB free |
+
+What was tested, feature by feature, is in ESPTorrent's
+[feature test run](https://github.com/waz4/ESPTorrent/blob/main/docs/benchmarks/2026-12-08-feature-tests.md):
+magnets and `.torrent` files, file picking, pause and resume, seeding again,
+removing with and without files, restarts, power cuts, SD card eject, and
+files past 5 GiB on exFAT. Finished downloads were copied off the card and
+checked against their published hashes.
 
 Flash: `examples/serial` is a 3.0 MB firmware. How the port works, and the bugs
 it took, are in [docs/esp32-s3-notes.md](docs/esp32-s3-notes.md).
@@ -145,12 +114,50 @@ Not the CPU: the network stack's build settings in the prebuilt Arduino-ESP32
 libraries.
 
 - **16 sockets in all** (`CONFIG_LWIP_MAX_SOCKETS`). Peers, the listening
-  socket, DHT, trackers and your own web server share them. A second torrent
-  seeding to 7 peers left a download 1 peer and 45 KB/s; with the seeding
-  stopped it had 6 peers and 170 KB/s a minute later. Keep `max_peers` and the
+  socket, DHT, trackers and your own web server share them. One torrent
+  seeding to 7 peers can leave another with a single peer and ~45 KB/s; stop
+  the seeding and the download gets its peers back. Keep `max_peers` and the
   number of running torrents low, or rebuild the framework with more sockets.
 - **A 5.7 KB TCP window** (`CONFIG_LWIP_TCP_WND_DEFAULT`), so each peer gives
   30–60 KB/s at internet round-trip times. Speed comes from the number of peers.
+
+## Try it
+
+The [`examples/serial`](examples/serial) program takes magnet links over USB and
+prints progress. You need [PlatformIO](https://platformio.org/install) and an
+ESP32-S3 with PSRAM. An SD card is optional; the `ramdisk` environment uses 3 MB
+of PSRAM instead.
+
+```bash
+cd examples/serial
+```
+
+```bash
+cp include/secrets.example.h include/secrets.h
+```
+
+```bash
+pio run -e esp32s3_devkit -t upload -t monitor
+```
+
+Then paste a magnet link and press Enter. Here is a run on the `ramdisk` build
+with a Linux ISO magnet, trimmed (seconds since boot on the left):
+
+```
+ 15.5 [engine] add magnet:?xt=urn:btih:e75a1a6b…&dn=debian-13.8.0-amd64-netinst.iso -> b8286f7c88fe39c0
+ 19.2    b8286f7c88fe39c0 metadata      0%  debian-13.8.0-amd64-netinst.iso
+ 42.9 [engine] event 4 b8286f7c88fe39c0
+ 44.2    97190b6e8356611c downloading   0%  debian-13.8.0-amd64-netinst.iso
+ 74.2 -- down 162 KB/s, up 0 KB/s, 2 MB free, 1 torrents
+ 89.1    97190b6e8356611c error         0%  debian-13.8.0-amd64-netinst.iso
+```
+
+The file list came 27 s after adding (event 4), the download took over under a
+new GID, and once the 3 MB RAM disk was full aria2 stopped it, as it should.
+The example also prints each torrent's peers and, for an error, aria2's
+code (9 is "disk full"). With an SD card it runs to the end and goes on
+seeding; pause, resume, a clean `q` stop and picking up again after a reset
+all work there too.
 
 ## Other microcontrollers
 
