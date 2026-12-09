@@ -201,7 +201,11 @@ int a2big_ftruncate(int fd, int64_t length) {
   }
   const FSIZE_t keep = f_tell(f);
   FRESULT r;
-  if ((FSIZE_t)length >= f_size(f)) {
+  if (f_size(f) == 0 && length > 0 && f_expand(f, (FSIZE_t)length, 1) == FR_OK) {
+    // file-allocation=trunc on a new file: one contiguous run of clusters, so
+    // two downloads do not interleave theirs, and on exFAT a seek needs no FAT.
+    r = FR_OK;
+  } else if ((FSIZE_t)length >= f_size(f)) {
     r = f_lseek(f, (FSIZE_t)length);  // grows it
     if (r == FR_OK && f_tell(f) != (FSIZE_t)length) {
       errno = ENOSPC;

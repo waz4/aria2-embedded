@@ -1,0 +1,51 @@
+# The *_fast environments' changes to Arduino's sdkconfig (idf/sdkconfig.arduino),
+# applied after it. The plain environments link Arduino's prebuilt ESP-IDF, where
+# these are fixed; here ESP-IDF is compiled with them. Measured in
+# docs/optimisations.md.
+
+# ---- The board, as Arduino's qio_opi libraries have it ------------------------
+# (sdkconfig.arduino is the qio_qspi variant.)
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_BOOT_HW_INIT=y
+CONFIG_SPIRAM_BOOT_INIT=y
+CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# CONFIG_ESP_WIFI_STATIC_TX_BUFFER is not set
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="idf/default_16MB.csv"
+CONFIG_PARTITION_TABLE_FILENAME="idf/default_16MB.csv"
+
+# ---- TCP window ----------------------------------------------------------------
+# Arduino's 5760-byte receive window (4 segments) let a peer have at most 5.7 KB
+# on its way: 115 KB/s at 50 ms round trip, 40 KB/s at 150 ms, however many
+# requests aria2 keeps open. 32 KB lifts that to ~650 KB/s and ~220 KB/s a peer.
+# lwIP and Wi-Fi may take PSRAM (CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y), so the
+# buffered data does not come out of internal RAM.
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+# Uploads: peers that unchoke whoever uploads to them (most of them) rank us by it.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+# Queues sized for the window: 32 KB is ~23 segments.
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=8
+# Wi-Fi buffers stay as Arduino has them. Measured on Debian's netinst, 15 min
+# each (2026-12-09): the window above took the settled speed from 274 to 372
+# KB/s; Espressif's iperf buffers on top (16 static RX, 64 dynamic RX and TX)
+# gave 370 for 10 KB more internal RAM; with a block-ack window of 32 as well,
+# the speed fell to ~150 KB/s within ten minutes. The window is Arduino's 6
+# (the prebuilt sdkconfig has it in its deprecated section, so ESP-IDF's
+# default of 16 would apply here without this line).
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+
+# ---- Sockets -------------------------------------------------------------------
+# 16 are shared by aria2's listening socket and DHT, trackers, up to max_peers
+# peers per torrent and whatever else the firmware runs (a web server): with two
+# torrents running, peer connections failed for want of a socket.
+CONFIG_LWIP_MAX_SOCKETS=32
+
+# Arduino core log level 0, as in the prebuilt envs (PlatformIO passes
+# CORE_DEBUG_LEVEL=0 there). Level 1 prints every failed touch poll on I2C.
+CONFIG_ARDUHAL_LOG_DEFAULT_LEVEL_NONE=y
+# CONFIG_ARDUHAL_LOG_DEFAULT_LEVEL_ERROR is not set

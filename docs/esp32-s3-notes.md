@@ -40,6 +40,14 @@ repository; `extras/diagnostics/` keeps its memory watchpoint and FAT test).
   `File::size()` asks FatFs too, and the "Too large file size" checks compare
   with `a2big_size_max()` (4 GiB - 1 on FAT32, none on exFAT) instead of `off_t`'s maximum.
   `addTorrent` also prints why aria2 refused a torrent on the serial port.
+- `libraries/aria2/patches/0006-*.patch`: BitTorrent encryption (MSE) works. Its
+  Diffie-Hellman, in this build without OpenSSL or GMP, used aria2's own
+  `bignum.h`, which computed `g * x mod p` where it needs `g ^ x mod p`, and
+  read the big-endian prime as little-endian: no encrypted handshake with a real
+  peer could agree on a secret. Every outgoing connection tried one, failed and
+  connected again unencrypted, and peers that require encryption never
+  connected. `InternalDHKeyExchange` now uses mbedtls's bignum
+  (`mbedtls_mpi_exp_mod`, on the S3's RSA accelerator).
 - `tools/gen_library_json.py`: the 354-file source list from upstream's
   `src/Makefile.am`.
 - `libraries/aria2_embedded/src/psram_new.cpp`: every C++ `new` goes to PSRAM. Without it aria2's many

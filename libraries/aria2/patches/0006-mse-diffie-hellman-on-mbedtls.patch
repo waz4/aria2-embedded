@@ -1,0 +1,204 @@
+diff --git a/src/InternalDHKeyExchange.cc b/src/InternalDHKeyExchange.cc
+index ccd6941..6c42637 100644
+--- a/src/InternalDHKeyExchange.cc
++++ b/src/InternalDHKeyExchange.cc
+@@ -32,10 +32,10 @@
+  * files in the program, then also delete it here.
+  */
+ /* copyright --> */
+-
+ #include "InternalDHKeyExchange.h"
+ 
+ #include <cstring>
++#include <vector>
+ 
+ #include "DlAbortEx.h"
+ #include "LogFactory.h"
+@@ -44,41 +44,63 @@
+ 
+ namespace aria2 {
+ 
++namespace {
++void check(int rv, const char* what)
++{
++  if (rv != 0) {
++    throw DL_ABORT_EX(fmt("DH: %s failed (mbedtls -0x%04x)", what, -rv));
++  }
++}
++} // namespace
++
++DHKeyExchange::DHKeyExchange() : keyLength_(0)
++{
++  mbedtls_mpi_init(&prime_);
++  mbedtls_mpi_init(&generator_);
++  mbedtls_mpi_init(&privateKey_);
++  mbedtls_mpi_init(&publicKey_);
++  mbedtls_mpi_init(&rr_);
++}
++
++DHKeyExchange::~DHKeyExchange()
++{
++  mbedtls_mpi_free(&prime_);
++  mbedtls_mpi_free(&generator_);
++  mbedtls_mpi_free(&privateKey_); // zeroes it
++  mbedtls_mpi_free(&publicKey_);
++  mbedtls_mpi_free(&rr_);
++}
++
+ void DHKeyExchange::init(const unsigned char* prime, size_t primeBits,
+                          const unsigned char* generator, size_t privateKeyBits)
+ {
+-  std::string pr = reinterpret_cast<const char*>(prime);
+-  if (pr.length() % 2) {
+-    pr = "0" + pr;
+-  }
+-  pr = util::fromHex(pr.begin(), pr.end());
+-  if (pr.empty()) {
++  if (mbedtls_mpi_read_string(&prime_, 16,
++                              reinterpret_cast<const char*>(prime)) != 0 ||
++      mbedtls_mpi_cmp_int(&prime_, 3) < 0) {
+     throw DL_ABORT_EX("No valid prime supplied");
+   }
+-  prime_ = n(reinterpret_cast<const unsigned char*>(pr.c_str()), pr.length());
+-
+-  std::string gen = reinterpret_cast<const char*>(generator);
+-  if (gen.length() % 2) {
+-    gen = "0" + gen;
+-  }
+-  gen = util::fromHex(gen.begin(), gen.end());
+-  if (gen.empty()) {
++  if (mbedtls_mpi_read_string(&generator_, 16,
++                              reinterpret_cast<const char*>(generator)) != 0 ||
++      mbedtls_mpi_cmp_int(&generator_, 2) < 0) {
+     throw DL_ABORT_EX("No valid generator supplied");
+   }
+-  generator_ =
+-      n(reinterpret_cast<const unsigned char*>(gen.c_str()), gen.length());
+-
+-  size_t pbytes = (privateKeyBits + 7) / 8;
+-  unsigned char buf[pbytes];
+-  util::generateRandomData(buf, pbytes);
+-  privateKey_ = n(buf, pbytes);
++  const size_t pbytes = (privateKeyBits + 7) / 8;
++  std::vector<unsigned char> buf(pbytes);
++  util::generateRandomData(buf.data(), pbytes);
++  check(mbedtls_mpi_read_binary(&privateKey_, buf.data(), pbytes),
++        "private key");
++  std::fill(buf.begin(), buf.end(), 0);
++  mbedtls_mpi_free(&rr_);
++  mbedtls_mpi_init(&rr_);
+ 
+   keyLength_ = (primeBits + 7) / 8;
+ }
+ 
+ void DHKeyExchange::generatePublicKey()
+ {
+-  publicKey_ = generator_.mul_mod(privateKey_, prime_);
++  check(mbedtls_mpi_exp_mod(&publicKey_, &generator_, &privateKey_, &prime_,
++                            &rr_),
++        "public key");
+ }
+ 
+ size_t DHKeyExchange::getPublicKey(unsigned char* out, size_t outLength) const
+@@ -89,7 +111,8 @@ size_t DHKeyExchange::getPublicKey(unsigned char* out, size_t outLength) const
+             static_cast<unsigned long>(keyLength_),
+             static_cast<unsigned long>(outLength)));
+   }
+-  publicKey_.binary(out, outLength);
++  // Big-endian, zero-padded to the prime's length.
++  check(mbedtls_mpi_write_binary(&publicKey_, out, keyLength_), "public key");
+   return keyLength_;
+ }
+ 
+@@ -108,17 +131,38 @@ size_t DHKeyExchange::computeSecret(unsigned char* out, size_t outLength,
+             static_cast<unsigned long>(keyLength_),
+             static_cast<unsigned long>(outLength)));
+   }
+-  if (prime_.length() < peerPublicKeyLength) {
++  if (keyLength_ < peerPublicKeyLength) {
+     throw DL_ABORT_EX(
+         fmt("peer public key overflows bignum. max:%lu, actual:%lu",
+-            static_cast<unsigned long>(prime_.length()),
++            static_cast<unsigned long>(keyLength_),
+             static_cast<unsigned long>(peerPublicKeyLength)));
+   }
+ 
+-  n peerKey(peerPublicKeyData, peerPublicKeyLength);
+-  n secret = peerKey.mul_mod(privateKey_, prime_);
+-  secret.binary(out, outLength);
+-
++  mbedtls_mpi peerKey, secret;
++  mbedtls_mpi_init(&peerKey);
++  mbedtls_mpi_init(&secret);
++  int rv = mbedtls_mpi_read_binary(&peerKey, peerPublicKeyData,
++                                   peerPublicKeyLength);
++  // 1 < Y < p - 1, or the secret is 0, 1 or p - 1 whatever our key is.
++  if (rv == 0) {
++    mbedtls_mpi pm1;
++    mbedtls_mpi_init(&pm1);
++    rv = mbedtls_mpi_sub_int(&pm1, &prime_, 1);
++    if (rv == 0 && (mbedtls_mpi_cmp_int(&peerKey, 1) <= 0 ||
++                    mbedtls_mpi_cmp_mpi(&peerKey, &pm1) >= 0)) {
++      rv = MBEDTLS_ERR_MPI_BAD_INPUT_DATA;
++    }
++    mbedtls_mpi_free(&pm1);
++  }
++  if (rv == 0) {
++    rv = mbedtls_mpi_exp_mod(&secret, &peerKey, &privateKey_, &prime_, &rr_);
++  }
++  if (rv == 0) {
++    rv = mbedtls_mpi_write_binary(&secret, out, outLength);
++  }
++  mbedtls_mpi_free(&secret);
++  mbedtls_mpi_free(&peerKey);
++  check(rv, "secret");
+   return outLength;
+ }
+ 
+diff --git a/src/InternalDHKeyExchange.h b/src/InternalDHKeyExchange.h
+index db068ce..03c52d5 100644
+--- a/src/InternalDHKeyExchange.h
++++ b/src/InternalDHKeyExchange.h
+@@ -32,26 +32,34 @@
+  * files in the program, then also delete it here.
+  */
+ /* copyright --> */
+-
+ #ifndef D_INTERNAL_DH_KEY_EXCHANGE_H
+ #define D_INTERNAL_DH_KEY_EXCHANGE_H
+ 
+ #include "common.h"
+-#include "bignum.h"
++
++#include <mbedtls/bignum.h>
+ 
+ namespace aria2 {
+ 
++// ESP32 port: Diffie-Hellman for MSE (BitTorrent encryption) on mbedtls's
++// bignum, which the ESP32-S3's RSA accelerator speeds up. aria2's own
++// bignum.h code computed g * x mod p where DH needs g ^ x mod p, and read the
++// big-endian prime as little-endian, so no encrypted handshake with a real peer
++// could ever agree on a secret.
+ class DHKeyExchange {
+ private:
+-  typedef bignum::ulong<1024> n; // aka max. 8096 bits
+   size_t keyLength_;
+-  n prime_;
+-  n generator_;
+-  n privateKey_;
+-  n publicKey_;
++  mbedtls_mpi prime_;
++  mbedtls_mpi generator_;
++  mbedtls_mpi privateKey_;
++  mbedtls_mpi publicKey_;
++  mutable mbedtls_mpi rr_; // Montgomery constant for prime_, kept between calls
+ 
+ public:
+-  DHKeyExchange() : keyLength_(0) {}
++  DHKeyExchange();
++  ~DHKeyExchange();
++  DHKeyExchange(const DHKeyExchange&) = delete;
++  DHKeyExchange& operator=(const DHKeyExchange&) = delete;
+ 
+   void init(const unsigned char* prime, size_t primeBits,
+             const unsigned char* generator, size_t privateKeyBits);

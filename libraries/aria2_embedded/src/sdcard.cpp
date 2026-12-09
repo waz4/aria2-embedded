@@ -22,7 +22,7 @@ namespace sdcard {
 
 static sdmmc_card_t *sd = nullptr;
 static char path[16] = "/sd";
-static char drv[4] = "0:";
+static char drv[8] = "0:";
 
 bool mount(const char *at, const Pins &pins) {
   if (sd) return true;
@@ -32,6 +32,10 @@ bool mount(const char *at, const Pins &pins) {
   host.slot = pins.slot;
   host.flags = wide ? SDMMC_HOST_FLAG_4BIT : SDMMC_HOST_FLAG_1BIT;
   host.max_freq_khz = pins.freq_khz;
+  // aria2's buffers are in PSRAM, which the SDMMC DMA cannot reach: the driver
+  // copies them through a DMA buffer of this many sectors. Its default, 0, means
+  // one 512-byte sector per command; 32 writes a 16 KB block in one.
+  host.unaligned_multi_block_rw_max_chunk_size = 32;
   sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
   slot.clk = (gpio_num_t)pins.clk;
   slot.cmd = (gpio_num_t)pins.cmd;
