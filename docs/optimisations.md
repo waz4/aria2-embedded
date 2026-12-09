@@ -39,7 +39,7 @@ another 2.4 GHz network, with a second torrent seeding beside it (2026-12-09).
 Debian's netinst ran at **440–507 KB/s** for most of the 15 minutes. That's the
 same speed as in ESPTorrent, with nothing else from ESPTorrent on the board.
 
-### Known issue: connection stalls
+### Fixed: connection stalls
 
 In 2 of the 3 runs of a fast build, every peer connection stopped at once for
 one to four minutes: speed went to 0 in both directions, and the peer count
@@ -77,20 +77,33 @@ showed, for a 55 s stall 7 minutes in:
 Out-of-order queues at 28 or more pbufs showed up in 60 of the run's 146
 samples, so it came close to the limit far more often than it stalled.
 
-**Fix (built, not yet verified on the board):** `CONFIG_LWIP_L2_TO_L3_COPY=y`
-in `idf/sdkconfig.fast`. lwIP copies each frame into a buffer of its own (from
-PSRAM, as `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` allows) and the Wi-Fi buffer
-goes straight back, so queued segments no longer starve the driver. The cost
-is one memcpy per frame, about 450 KB/s of copying. The fix build compiles.
-Once flashed, the board printed its boot ROM lines and then went silent, and
-it didn't answer a reset over USB either. It needs a reset by hand. Whether
-the fix build caused that is not known yet.
+**Fix: `CONFIG_LWIP_L2_TO_L3_COPY=y`** in `idf/sdkconfig.fast`. lwIP copies
+each frame into a buffer of its own (from PSRAM, as
+`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` allows) and the Wi-Fi buffer goes
+straight back, so queued segments no longer starve the driver. The cost is one
+memcpy per frame.
 
-**Next:** reset the board, run the fix build on Debian's netinst for 40+
-minutes, and check for stalls and for the speed. If the board hangs again at
-boot, fall back to raising `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` (e.g. 128,
-taken from PSRAM) with `CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4`. That would make
-the limit harder to reach but would not remove it.
+Checked on the board the same evening, back to back, same card, Wi-Fi and
+swarm, with the logging above:
+
+| Build | Run | Stalls | Out-of-order pbufs | Speed (KB/s) |
+|---|---|---|---|---|
+| Copy on (the fix) | 45 min | **none**: lowest sample 60 KB/s once downloading | at most 8; never 28 or more | 187 mean, 125–135 at the end |
+| Copy off (control) | 20 min | **3**: 54 s, 5 s, 26 s | 28 or more in 83 of 315 samples; 32 in the stalls | 113 mean, 125–140 between stalls |
+
+In the control's 54 s stall, the out-of-order queues held 32 pbufs and the TCP
+receive count stayed at 14320 throughout, as in the first run.
+
+Neither build reached the morning's 440–507 KB/s that evening. Both ran at
+the same 125–140 KB/s between stalls, so the copy costs no measurable speed.
+What limited them was upstream: the board had almost no unread data (under
+1 KB on average) and the Wi-Fi signal was weaker than in the morning
+(−77 to −84 dBm, against −75/−76). A morning run on a quieter network
+would show whether the fix keeps the 450 KB/s.
+
+(After the fix was first flashed, the board went silent and didn't answer a
+reset over USB. After a press of the reset button it booted the same build
+normally, so that was the board's state, not the build.)
 
 **Also seen:** all 16 TCP connections lwIP allows
 (`CONFIG_LWIP_MAX_ACTIVE_TCP=16`, below the 32 sockets) were in use in 30 of

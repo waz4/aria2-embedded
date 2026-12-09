@@ -85,7 +85,7 @@ On a Waveshare ESP32-S3-Touch-AMOLED-1.8 (8 MB PSRAM), exFAT microSD, home
 
 | Downloads | |
 |---|---|
-| Download speed, about 6 peers | **~450 KB/s** with ESP-IDF built from source (`*_fast`), with occasional stalls of 1–4 min ([known issue](docs/optimisations.md#known-issue-connection-stalls)); 170–300 KB/s on Arduino's prebuilt libraries |
+| Download speed, about 6 peers | **~450 KB/s** with ESP-IDF built from source (`*_fast`), ([how](docs/optimisations.md); an earlier stall of 1–4 min is [fixed](docs/optimisations.md#fixed-connection-stalls)); 170–300 KB/s on Arduino's prebuilt libraries |
 | Magnet link to file list | 30 s to 3 min, depending on the swarm |
 | After a reset or power cut | downloading again in ~2 min, losing at most the last minute of progress |
 | Integrity check before seeding again | ~1.5 MB/s from the card |
