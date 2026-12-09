@@ -29,6 +29,9 @@
 #define USE_INTERNAL_BIGNUM 1
 #define USE_INTERNAL_ARC4 1
 #define USE_INTERNAL_MD 1
+// Opt-in, untested on hardware: build with -DA2_SHA1_MBEDTLS to hash pieces
+// with mbedtls's SHA-1, which ESP-IDF runs on the S3's SHA accelerator
+// (patches/0007). See docs/ideas-performance.md.
 
 // Headers newlib and lwIP provide
 #define HAVE_ARPA_INET_H 1
