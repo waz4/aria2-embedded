@@ -30,6 +30,14 @@ CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
 CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=8
+# Copy each received frame into an lwIP buffer and hand the Wi-Fi driver's
+# buffer straight back. Without it, a segment that arrives ahead of a lost one
+# keeps its Wi-Fi buffer while it waits in the out-of-order queue; with a 32 KB
+# window a few connections fill all 32 of them, the driver drops every frame
+# (the retransmissions that would fill the gaps too), and every connection stops
+# until aria2 gives up on them: the 1-4 minute stalls in docs/optimisations.md.
+# Measured there: no stall in 45 min, against 3 in 20 min without it.
+CONFIG_LWIP_L2_TO_L3_COPY=y
 # Wi-Fi buffers stay as Arduino has them. Measured on Debian's netinst, 15 min
 # each (2026-12-09): the window above took the settled speed from 274 to 372
 # KB/s; Espressif's iperf buffers on top (16 static RX, 64 dynamic RX and TX)

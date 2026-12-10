@@ -39,7 +39,7 @@ another 2.4 GHz network, with a second torrent seeding beside it (2026-12-09).
 Debian's netinst ran at **440–507 KB/s** for most of the 15 minutes. That's the
 same speed as in ESPTorrent, with nothing else from ESPTorrent on the board.
 
-### Known issue: connection stalls
+### Fixed: connection stalls
 
 In 2 of the 3 runs of a fast build, every peer connection stopped at once for
 one to four minutes: speed went to 0 in both directions, and the peer count
@@ -47,13 +47,69 @@ went from 6 up to 8–13 while the connections were made again. Speed then came
 back to the usual 450–500 KB/s on its own. In the first of those runs the board
 was unreachable from the network during the stall while it kept running.
 
-It happened on two different Wi-Fi networks, so it is probably not the
-network. The cause is not known yet. Nothing in the engine's log points to it
-(the examples log no Wi-Fi events). Logging Wi-Fi disconnects and lwIP's
-counters during a stall is the next step.
+**Cause: the Wi-Fi driver runs out of receive buffers.** By default ESP-IDF
+hands each received frame to lwIP in the Wi-Fi driver's own buffer
+(`CONFIG_LWIP_L2_TO_L3_COPY` off), and the buffer goes back to the driver only
+when lwIP frees it. A TCP segment that arrives ahead of a lost one waits in
+the connection's out-of-order queue, and keeps its Wi-Fi buffer while it
+waits. The driver has 32 of them (`CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM`).
+With Arduino's 5.7 KB window a connection could hold only about 4. With the
+32 KB window, 4 connections at 8 queued segments each hold all 32. The driver
+then drops every frame, including the retransmissions that would fill the
+gaps, so no connection can move.
 
-Too few runs to point at one setting: one 15-minute run with only the 32 KB
-window had no stall, and neither did one other run of the full fast build.
+Measured on 2026-12-09 (`examples/serial`, `waveshare_amoled_18_fast`,
+Debian's netinst beside a seeding torrent). Temporary logging every second
+showed, for a 55 s stall 7 minutes in:
+- the out-of-order queues held **exactly 32 pbufs**, the whole Wi-Fi dynamic
+  RX pool, for the whole stall;
+- lwIP's count of received TCP segments **stayed at 23606 for the whole 55 s**:
+  nothing got in;
+- data waiting for aria2 to read: 0 bytes. aria2 kept up; it was not the
+  bottleneck.
+- the board was healthy: about 208 KB internal heap free, lwIP's thread
+  answering in 1–2 ms, no Wi-Fi disconnects or beacon timeouts, RSSI −76 dBm;
+- recovery came only when aria2 closed the stuck connections. Their
+  retransmission timeouts had grown to 48–64 s, and lwIP drops out-of-order
+  data only after 6 of them, so on its own the queue would hold for minutes.
+  A board that drops every frame also can't answer on the LAN.
+
+Out-of-order queues at 28 or more pbufs showed up in 60 of the run's 146
+samples, so it came close to the limit far more often than it stalled.
+
+**Fix: `CONFIG_LWIP_L2_TO_L3_COPY=y`** in `idf/sdkconfig.fast`. lwIP copies
+each frame into a buffer of its own (from PSRAM, as
+`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` allows) and the Wi-Fi buffer goes
+straight back, so queued segments no longer starve the driver. The cost is one
+memcpy per frame.
+
+Checked on the board the same evening, back to back, same card, Wi-Fi and
+swarm, with the logging above:
+
+| Build | Run | Stalls | Out-of-order pbufs | Speed (KB/s) |
+|---|---|---|---|---|
+| Copy on (the fix) | 45 min | **none**: lowest sample 60 KB/s once downloading | at most 8; never 28 or more | 187 mean, 125–135 at the end |
+| Copy off (control) | 20 min | **3**: 54 s, 5 s, 26 s | 28 or more in 83 of 315 samples; 32 in the stalls | 113 mean, 125–140 between stalls |
+
+In the control's 54 s stall, the out-of-order queues held 32 pbufs and the TCP
+receive count stayed at 14320 throughout, as in the first run.
+
+Neither build reached the morning's 440–507 KB/s that evening. Both ran at
+the same 125–140 KB/s between stalls, so the copy costs no measurable speed.
+What limited them was upstream: the board had almost no unread data (under
+1 KB on average) and the Wi-Fi signal was weaker than in the morning
+(−77 to −84 dBm, against −75/−76). A morning run on a quieter network
+would show whether the fix keeps the 450 KB/s.
+
+(After the fix was first flashed, the board went silent and didn't answer a
+reset over USB. After a press of the reset button it booted the same build
+normally, so that was the board's state, not the build.)
+
+**Also seen:** all 16 TCP connections lwIP allows
+(`CONFIG_LWIP_MAX_ACTIVE_TCP=16`, below the 32 sockets) were in use in 30 of
+the 146 samples. aria2 opens 5 more connections every 10 s while a torrent runs
+under `bt-request-peer-speed-limit` (50 KB/s), so it adds connections in a stall.
+Raising the limit to 32 is a separate change, still to measure.
 
 ## In the library
 
