@@ -6,7 +6,15 @@ KB/s). They come from reading this library, aria2's sources, ESP-IDF 5.5 and
 what others publish about ESP32 networking and small BitTorrent clients.
 
 **None of these was measured.** The figures under "Expected gain" are estimates
-with their reasoning, so they can be checked. Two small changes went in on this
+with their reasoning, so they can be checked.
+
+**Updated after PR #1 was merged (2026-12-10).** It found and fixed the
+connection stalls with `CONFIG_LWIP_L2_TO_L3_COPY=y`, measured on the board.
+That was N1 here, so N1 is now done and out of the top 10. N6 (more Wi-Fi RX
+buffers) lost its reason and is dropped. PR #1's logging also showed lwIP's 16 TCP
+connections all in use in 30 of 146 samples, which moves N2 up. N3, N4 and N7
+are less risky now that queued segments no longer hold Wi-Fi buffers. Each
+change is marked *After PR #1* below. Two small changes went in on this
 branch (see [On this branch](#on-this-branch)); neither was tried on the board.
 
 Each idea has:
@@ -31,7 +39,7 @@ KB/s these use a share of the aria2 task's time:
 | SHA-1 of every piece, in software | aria2's own `crypto_hash.cc` (`USE_INTERNAL_MD`) | ~2.8 MB/s on an S3 in software ([Oryx benchmark](https://oryx-embedded.com/benchmark/espressif/crypto-esp32-s3.html)): ~15% of one core |
 | SD writes, 16 KB per command, 1-bit bus | `WrDiskCacheEntry::writeToDisk`, in the aria2 task | ~28 commands a second at a few ms each: 10–20% of the task's time blocked |
 | Peer pieces landing out of order | `BtPieceMessage::checkPieceHash` reads the piece back to hash it | rare while one peer fills one piece |
-| Copies: lwIP → `resbuf_` → message → disk-cache cell → DMA bounce buffer | `PeerConnection.cc`, `BtPieceMessage.cc`, SDMMC driver | four copies of 450 KB/s through PSRAM: a few % of a core |
+| Copies: Wi-Fi buffer → lwIP pbuf → `resbuf_` → message → disk-cache cell → DMA bounce buffer | `L2_TO_L3_COPY` (PR #1), `PeerConnection.cc`, `BtPieceMessage.cc`, SDMMC driver | five copies of 450 KB/s through PSRAM: a few % of a core. PR #1 measured no speed cost from the first one |
 | ARC4 when MSE is negotiated | `InternalARC4Encryptor` | ~2% of a core |
 
 The aria2 task also runs on core 0 at priority 2, beside the Wi-Fi task
@@ -40,6 +48,12 @@ Arduino's `loop()` (`examples/serial`) or the screen (ESPTorrent).
 
 So the first thing worth doing is measuring where the time goes (idea
 [P1](#p1-measure-before-tuning)). The rest are ranked on these estimates.
+
+*After PR #1:* its evening runs give one data point. At 125–140 KB/s, aria2
+had under 1 KB of unread data on average, so the board was waiting for the
+network, not the other way round. That run was limited upstream (weak signal),
+so it says nothing about the 450 KB/s ceiling. A morning run with the fix
+hasn't been done yet, and that's where P1's numbers matter.
 
 ## How to measure
 
@@ -66,38 +80,34 @@ s, "last 5 min" and "whole run" in KB/s. Runs vary by about ±30%, so:
   `select()` wait, piece hashing, disk-cache flushes, and the whole `run()` pass.
 - **Gain:** none by itself. It says which of the ideas below can pay off. If
   the aria2 task is idle half the time, CPU ideas (C1–C4) won't help and the
-  swarm or the network is the limit (N1–N3). If it is busy, they will.
+  swarm or the network is the limit (N2–N4). If it is busy, they will.
 - **Effort:** S–M. Run-time stats are a setting; the timers are a few lines
   in `engine.cpp` and two aria2 call sites, behind a build flag.
 - **Risk:** none for normal builds (behind a flag).
 - **Evidence:** [ESP-IDF FreeRTOS run-time stats](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/system/freertos_idf.html).
-  The stall investigation already has an lwIP/Wi-Fi diagnostic task to build on.
+  *After PR #1:* the stall investigation logged per-second lwIP counters
+  (out-of-order pbufs, TCP segments received, unread bytes per socket). That
+  logging was temporary and isn't in the repo. Adding it back behind the same
+  flag is the cheapest way to tell "board waits on network" from "network
+  waits on board".
 - **Measure:** one 15-minute run of the current fast build, with the numbers.
 
 ## N. Network: lwIP and Wi-Fi
 
 These need the `*_fast` environments (ESP-IDF built from source), and changes go
-in `examples/serial/idf/sdkconfig.fast`. The session looking into the
-connection stalls is working in that file: coordinate before changing it.
+in `examples/serial/idf/sdkconfig.fast`.
 
-### N1. Let lwIP free Wi-Fi receive buffers at once (`CONFIG_LWIP_L2_TO_L3_COPY=y`)
+### N1. Let lwIP free Wi-Fi receive buffers at once (`CONFIG_LWIP_L2_TO_L3_COPY=y`): done in PR #1
 
-- **What:** without it, every received packet keeps its Wi-Fi driver buffer
-  until aria2 reads the data. With a 32 KB window per peer, a few slow-to-read
-  connections can hold all 32 dynamic RX buffers; then the driver drops
-  everything, ACKs and ARP included. With the copy, lwIP copies the packet into
-  its own pbuf (in PSRAM here) and gives the Wi-Fi buffer back.
-- **Gain:** the stall investigation's leading explanation for the stalls (every
-  connection stops for 1–4 minutes; board unreachable). Removing a 1–4 minute
-  stall from a 15-minute run is worth 10–25% of the whole-run average. It may
-  also be what keeps more peers (N3) from helping.
-- **Effort:** S, one line.
-- **Risk:** low. One more copy of the received data (trivial at 450 KB/s).
-  Heap use moves from Wi-Fi buffers to lwIP pbufs, bounded by the windows.
-- **Evidence:** the stall hand-over notes; [Espressif forum answer on L2_TO_L3_COPY](https://esp32.com/viewtopic.php?p=10619);
-  [ESP-IDF lwIP guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/lwip.html).
-- **Measure:** 3+ runs of 15–45 minutes, counting stalls (speed at 0 for more
-  than 30 s), and the internal heap minimum.
+*After PR #1:* done and measured. It is in `sdkconfig.fast`, and
+[optimisations.md](optimisations.md#fixed-connection-stalls) has the cause and
+the runs: no stall in 45 min with it, 3 in 20 min without, and no measurable
+speed cost. The mechanism was the one guessed here, but narrower: the Wi-Fi
+buffers were held by segments waiting in **out-of-order** queues (32 of them in
+every stall), not by data waiting for aria2 to read.
+
+Left to check: a morning run on a quiet network, to see that the fix keeps the
+440–507 KB/s. PR #1's runs were at 125–140 KB/s, limited upstream.
 
 ### N2. As many TCP connections as sockets (`CONFIG_LWIP_MAX_ACTIVE_TCP=32`)
 
@@ -106,10 +116,13 @@ connection stalls is working in that file: coordinate before changing it.
   of the same priority to make room, so new connections just fail.
 - **Gain:** more peers in practice, mostly with two torrents or after a burst
   of reconnects. No gain on the one-torrent benchmark unless peers churn.
+  *After PR #1:* its logging found all 16 in use in 30 of 146 samples, with
+  one torrent downloading and one seeding. So the limit is reached, not just
+  possible.
 - **Effort:** S.
 - **Risk:** low: a TCP PCB is ~200 bytes.
 - **Evidence:** `sdkconfig.waveshare_amoled_18_fast` has `CONFIG_LWIP_MAX_ACTIVE_TCP=16`;
-  ESP-IDF's `memp.c`; the stall hand-over notes.
+  ESP-IDF's `memp.c`; [optimisations.md, "Also seen"](optimisations.md#fixed-connection-stalls).
 - **Measure:** the two-torrent case (one seeding, one downloading): peer count of each.
 
 ### N3. More peers per torrent (`bt-max-peers` 8 → 16–24)
@@ -121,10 +134,12 @@ connection stalls is working in that file: coordinate before changing it.
 - **Gain:** possibly the largest of all, if the board is waiting on peers
   rather than on its CPU (P1 says which). 25–50% is plausible on a large swarm;
   none if the board is the limit.
-- **Effort:** S: `Config::max_peers`. Only after N1 and N2.
+- **Effort:** S: `Config::max_peers`. After N2.
 - **Risk:** medium. Each peer costs ~65 KB of PSRAM (`PeerConnection`'s
-  receive buffer) and, with a 32 KB window, can hold up to ~23 Wi-Fi buffers
-  (see N1). 24 peers is ~1.6 MB of PSRAM. Socket budget: 32 sockets, minus DHT,
+  receive buffer). 24 peers is ~1.6 MB of PSRAM. *After PR #1:* the Wi-Fi
+  buffer risk is gone. Received data is now in lwIP pbufs (PSRAM, at most 8
+  out-of-order per connection) and no longer in the 32 Wi-Fi buffers, so more
+  peers can't starve the driver the way the stalls did. Socket budget: 32 sockets, minus DHT,
   listening, trackers, the firmware's own.
 - **Evidence:** aria2's default is 55 ([aria2c manual](https://aria2.github.io/manual/en/html/aria2c.html#cmdoption-bt-max-peers));
   [Transmission on low-memory routers](https://openwrt.org/docs/guide-user/services/downloading_and_filesharing/transmission)
@@ -138,18 +153,21 @@ connection stalls is working in that file: coordinate before changing it.
   KB/s), aria2 opens 5 more connections every 10 seconds **without regard to
   `bt-max-peers`** (`ActivePeerConnectionCommand.cc:98–117`). That happens at
   every start and during every stall: the peer count going from 6 to 8–13 in
-  the stalls is probably this.
+  the stalls is probably this. *After PR #1:* confirmed in
+  [optimisations.md](optimisations.md#fixed-connection-stalls), where it filled
+  lwIP's 16 TCP connections. With the stalls fixed it matters mostly at start
+  and on slow swarms.
 - **Gain:** setting it on purpose. Two choices:
   - **Lower** (say 10K): fewer connections at start and in a stall, so the
     socket and Wi-Fi buffer budget isn't blown in the moment it is shortest.
   - **Higher** (say 300K): aria2 adds peers whenever speed is below that,
-    an automatic version of N3. Needs N1/N2 first.
+    an automatic version of N3. Needs N2 first.
 - **Effort:** S: one option in `engine.cpp`. A cap on total connections
   (`getConnections() < 2 * max_peers`) would be a small aria2 patch.
 - **Risk:** low for the lower value; the higher one has N3's risks.
 - **Evidence:** aria2's source, above; the [manual](https://aria2.github.io/manual/en/html/aria2c.html#cmdoption-bt-request-peer-speed-limit).
 - **Measure:** time to first 250 KB/s, and peer count during the first 5
-  minutes and in any stall.
+  minutes.
 
 ### N5. Wi-Fi and lwIP code in IRAM (`CONFIG_ESP_WIFI_IRAM_OPT`, `CONFIG_ESP_WIFI_RX_IRAM_OPT`, `CONFIG_LWIP_IRAM_OPTIMIZATION`)
 
@@ -165,26 +183,23 @@ connection stalls is working in that file: coordinate before changing it.
 - **Evidence:** [Wi-Fi performance and power save, "How to improve Wi-Fi performance"](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/wifi-driver/wifi-performance-and-power-save.html).
 - **Measure:** the benchmark, plus the internal heap minimum and core 0's idle time.
 
-### N6. Try the Wi-Fi RX buffers again, after N1
+### N6. Try the Wi-Fi RX buffers again: dropped after PR #1
 
-- **What:** Espressif's iperf buffers (16 static, 64 dynamic RX) were dropped:
-  370 KB/s against 372 with the window alone. That run was before the disk
-  changes, when the card was a large part of the limit. **New reason:** the
-  limit has moved, and the stalls point at running out of RX buffers.
-- **Gain:** unknown. With N1 on, the dynamic RX count matters much less (buffers
-  are given back at once), so try this only if N1 isn't enough.
-- **Effort:** S.
-- **Risk:** low, ~10 KB of internal RAM for the static buffers.
-- **Measure:** as N1.
+*After PR #1:* the new reason given here was that the stalls pointed at
+running out of RX buffers. PR #1 confirmed that and fixed it with
+`L2_TO_L3_COPY`, which gives each buffer back as soon as its frame is copied.
+The earlier measurement (370 against 372 KB/s) stands, so this goes back to
+"not again" unless P1 shows the driver dropping frames with the copy on.
 
 ### N7. 64 KB TCP window, for far peers only
 
 - **What:** 32 KB lets a peer send ~650 KB/s at 50 ms round trip, ~220 KB/s at
   150 ms. lwIP takes up to 65535 without window scaling.
 - **Gain:** only for peers far away; nothing for close ones. Small.
-- **Effort:** S. **Risk:** medium: doubles what each peer can hold in buffers
-  (N1). Do it after N1 and N3, if P1 shows far peers.
-- **Measure:** the benchmark, and stalls.
+- **Effort:** S. **Risk:** low to medium. Before PR #1 this doubled what each
+  peer could hold in Wi-Fi buffers. Now it doubles the PSRAM it can hold in
+  lwIP pbufs. Do it after N3, if P1 shows far peers.
+- **Measure:** the benchmark, and the out-of-order pbuf count PR #1 logged.
 
 ### N8. Wi-Fi modem sleep off
 
@@ -485,17 +500,21 @@ before the next.
 | # | Idea | Gain | Effort | Risk |
 |---|---|---|---|---|
 | 1 | [P1](#p1-measure-before-tuning) Measure where the time goes | says which of the rest matter | S–M | none |
-| 2 | [N1](#n1-let-lwip-free-wi-fi-receive-buffers-at-once-config_lwip_l2_to_l3_copyy) lwIP copies, Wi-Fi buffers freed at once | no stalls: +10–25% whole run | S | low |
-| 3 | [N2](#n2-as-many-tcp-connections-as-sockets-config_lwip_max_active_tcp32) 32 TCP connections | more peers when they churn | S | low |
-| 4 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (on this branch, opt-in) | ~15% of a core; checks much faster | S | low |
-| 5 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 | 10–30% if CPU-bound | S | low |
-| 6 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | up to +25–50% on large swarms | S | medium |
-| 7 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps in the engine loop | a few % | S | low |
-| 8 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
-| 9 | [S2](#s2-bigger-reads-when-checking-a-torrent) + [B1](#b1-skip-the-psram-test-in-fast-builds-config_spiram_memtestn) Faster checks, faster boot | check 2–3× faster; ~2 s off boot | S | low |
-| 10 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 2 | [N2](#n2-as-many-tcp-connections-as-sockets-config_lwip_max_active_tcp32) 32 TCP connections | more peers when they churn; the 16 were all used in PR #1's runs | S | low |
+| 3 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (on this branch, opt-in) | ~15% of a core; checks much faster | S | low |
+| 4 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 | 10–30% if CPU-bound | S | low |
+| 5 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | up to +25–50% on large swarms | S | medium |
+| 6 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps in the engine loop | a few % | S | low |
+| 7 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
+| 8 | [S2](#s2-bigger-reads-when-checking-a-torrent) + [B1](#b1-skip-the-psram-test-in-fast-builds-config_spiram_memtestn) Faster checks, faster boot | check 2–3× faster; ~2 s off boot | S | low |
+| 9 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 10 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | 5–10% if core 0 is busy | S | medium |
 
-Next in line: N5 (IRAM), C4 (`-O2` for ESP-IDF), S6 (4 MB cache), U3 (upload
+*After PR #1:* N1 is done, so it left the list, N2 moved up, and N5 came in at
+10. A run of the fast build with PR #1's fix should be the baseline for all of
+them: 450 KB/s hasn't been measured with the copy on yet.
+
+Next in line: C4 (`-O2` for ESP-IDF), S6 (4 MB cache), U3 (upload
 limit), M1 (smaller stack), S4 (writer task, the largest change).
 
 ## On this branch
