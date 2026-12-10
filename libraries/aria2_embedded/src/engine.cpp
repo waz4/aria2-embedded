@@ -890,8 +890,12 @@ static void task(void *) {
       {"log", "-"},
       {"log-level", "warn"},
       {"quiet", "true"},
-      {"file-allocation", "none"},
-      {"disk-cache", "0"},
+      // Each file made full size when it starts, in one contiguous run (see
+      // a2big_ftruncate): no FAT walks on seeks, no fragments between downloads.
+      {"file-allocation", "trunc"},
+      // Gathers blocks by piece in PSRAM and writes each piece in one go, instead
+      // of every 16 KB block to a different place on the card as it comes.
+      {"disk-cache", "2M"},
       {"max-concurrent-downloads", "2"},
       {"bt-max-peers", std::to_string(conf.max_peers)},
       {"bt-max-open-files", "4"},

@@ -39,7 +39,7 @@ void loop() {
 
 | Library | What it is |
 |---|---|
-| [`libraries/aria2`](libraries/aria2) | libaria2, BitTorrent only. The port layer (`port/`) and five patches on a pinned upstream commit. The first build fetches and patches aria2 on its own. |
+| [`libraries/aria2`](libraries/aria2) | libaria2, BitTorrent only. The port layer (`port/`) and six patches on a pinned upstream commit. The first build fetches and patches aria2 on its own. |
 | [`libraries/fatfs_exfat`](libraries/fatfs_exfat) | ESP-IDF v5.5.5's FatFs and SD card VFS, rebuilt with exFAT on. |
 | [`libraries/aria2_embedded`](libraries/aria2_embedded) | The engine: aria2 in its own FreeRTOS task, a torrent list that survives restarts, commands, a once-a-second snapshot, events. SD card and RAM-disk storage. Every C++ `new` goes to PSRAM. |
 
@@ -85,7 +85,7 @@ On a Waveshare ESP32-S3-Touch-AMOLED-1.8 (8 MB PSRAM), exFAT microSD, home
 
 | Downloads | |
 |---|---|
-| Download speed, about 6 peers | **170–300 KB/s** sustained |
+| Download speed, about 6 peers | **~450 KB/s** with ESP-IDF built from source (`*_fast`), ([how](docs/optimisations.md); an earlier stall of 1–4 min is [fixed](docs/optimisations.md#fixed-connection-stalls)); 170–300 KB/s on Arduino's prebuilt libraries |
 | Magnet link to file list | 30 s to 3 min, depending on the swarm |
 | After a reset or power cut | downloading again in ~2 min, losing at most the last minute of progress |
 | Integrity check before seeding again | ~1.5 MB/s from the card |
@@ -110,16 +110,20 @@ it took, are in [docs/esp32-s3-notes.md](docs/esp32-s3-notes.md).
 
 ### What limits the speed
 
-Not the CPU: the network stack's build settings in the prebuilt Arduino-ESP32
-libraries.
+Not the CPU: the network stack's build settings, and how blocks reach the card.
 
-- **16 sockets in all** (`CONFIG_LWIP_MAX_SOCKETS`). Peers, the listening
-  socket, DHT, trackers and your own web server share them. One torrent
-  seeding to 7 peers can leave another with a single peer and ~45 KB/s; stop
-  the seeding and the download gets its peers back. Keep `max_peers` and the
-  number of running torrents low, or rebuild the framework with more sockets.
-- **A 5.7 KB TCP window** (`CONFIG_LWIP_TCP_WND_DEFAULT`), so each peer gives
-  30–60 KB/s at internet round-trip times. Speed comes from the number of peers.
+- **The TCP window.** Arduino-ESP32's prebuilt libraries have a 5.7 KB receive
+  window, which caps each peer at 40–115 KB/s at internet round-trip times. The
+  examples' `*_fast` environments compile ESP-IDF from source with a 32 KB
+  window and 32 sockets instead of 16 (`idf/sdkconfig.fast`), which nearly
+  doubles the speed. Copy that setup into your project to get it.
+- **Sockets.** Peers, the listening socket, DHT, trackers and your own web
+  server share them. Keep your other servers small.
+- **The card.** The library writes 16 KB per SD command, caches 2 MB of
+  blocks in PSRAM and reserves each file in one contiguous run.
+
+What each change gave, and what was tried and dropped, is in
+[docs/optimisations.md](docs/optimisations.md).
 
 ## Try it
 
@@ -139,6 +143,10 @@ cp include/secrets.example.h include/secrets.h
 ```bash
 pio run -e esp32s3_devkit -t upload -t monitor
 ```
+
+For the faster build, use `esp32s3_devkit_fast` (or `waveshare_amoled_18_fast`).
+It compiles ESP-IDF from source with a larger TCP window, so the first build
+takes several minutes.
 
 Then paste a magnet link and press Enter. Here is a run on the `ramdisk` build
 with a Linux ISO magnet, trimmed (seconds since boot on the left):

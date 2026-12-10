@@ -10,6 +10,22 @@ try:
 except Exception:
     here = os.getcwd()
 
-if not os.path.isfile(os.path.join(here, "upstream", "src", "Makefile.am")):
-    print("aria2-embedded: fetching aria2 (once)")
+# Fetched again when patches/ changes, so a pull that adds or changes a patch
+# takes effect without deleting upstream/ by hand.
+import hashlib
+digest = hashlib.sha1()
+patches = os.path.join(here, "patches")
+for name in sorted(os.listdir(patches)):
+    if name.endswith(".patch"):
+        digest.update(name.encode())
+        with open(os.path.join(patches, name), "rb") as f:
+            digest.update(f.read())
+stamp = os.path.join(here, "upstream", ".a2e-patches")
+want = digest.hexdigest()
+have = open(stamp).read().strip() if os.path.isfile(stamp) else ""
+
+if not os.path.isfile(os.path.join(here, "upstream", "src", "Makefile.am")) or have != want:
+    print("aria2-embedded: fetching and patching aria2")
     subprocess.check_call(["sh", os.path.join(here, "fetch_aria2.sh")])
+    with open(stamp, "w") as f:
+        f.write(want + "\n")
