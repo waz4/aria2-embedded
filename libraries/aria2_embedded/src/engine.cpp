@@ -20,6 +20,16 @@
 #include <memory>
 #include <mutex>
 
+// A2E_PROFILE: every 15 s, a line on where the aria2 task's time goes, CPU per
+// task, the internal heap's low point and lwIP's TCP state (ideas-performance.md, P1).
+#if defined(A2E_PROFILE) && defined(ESP_PLATFORM)
+#include <lwip/pbuf.h>
+#include <lwip/priv/tcp_priv.h>
+#include <lwip/tcpip.h>
+
+#include <vector>
+#endif
+
 // The log: Serial under Arduino, stdout otherwise. Define A2E_LOG to send it elsewhere.
 #ifndef A2E_LOG
 #ifdef ARDUINO
@@ -37,6 +47,88 @@ namespace engine {
 static char DL[96], TORRENTS[96], HOME[96], LIST[112], SESSION[112];
 static Config conf;
 static uint32_t now_ms() { return (uint32_t)(esp_timer_get_time() / 1000); }
+#if defined(A2E_PROFILE) && defined(ESP_PLATFORM)
+namespace prof {
+
+static int64_t run_us = 0, t0_us = 0;  // in aria2::run(), since the last line
+static uint32_t passes = 0, sleeps = 0;
+
+// lwIP's TCP state, read on its own thread (tcp_active_pcbs isn't safe elsewhere).
+struct Tcp {
+  int active = 0, time_wait = 0;
+  uint32_t unread = 0;  // received, not yet read by aria2: the window it gave up
+  int ooseq = 0;        // pbufs waiting behind a lost segment
+};
+static Tcp tcp;
+static SemaphoreHandle_t tcp_done;
+
+static void read_tcp(void *) {
+  Tcp t;
+  for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next) {
+    ++t.active;
+    if (p->state == ESTABLISHED && p->rcv_wnd < TCP_WND) t.unread += TCP_WND - p->rcv_wnd;
+#if TCP_QUEUE_OOSEQ
+    for (struct tcp_seg *g = p->ooseq; g; g = g->next) t.ooseq += pbuf_clen(g->p);
+#endif
+  }
+  for (struct tcp_pcb *p = tcp_tw_pcbs; p; p = p->next) ++t.time_wait;
+  tcp = t;
+  xSemaphoreGive(tcp_done);
+}
+
+// Run-time counters from the last line, by task.
+struct Seen {
+  TaskHandle_t task;
+  uint32_t time;
+};
+static std::vector<Seen> seen;
+static uint32_t seen_total = 0;
+
+static void line() {
+  const int64_t now = esp_timer_get_time();
+  const int64_t wall = now - t0_us;
+  if (!tcp_done) tcp_done = xSemaphoreCreateBinary();
+  const bool got_tcp = tcpip_callback(read_tcp, nullptr) == ERR_OK && xSemaphoreTake(tcp_done, pdMS_TO_TICKS(500));
+  A2E_LOG("[prof] %u passes, %u sleeps, in run() %d%% of the time | heap int %u KB free, low %u KB, psram %u KB | "
+          "tcp %d active, %d time-wait, unread %u KB, ooseq %d pbufs%s\n",
+          (unsigned)passes, (unsigned)sleeps, wall > 0 ? (int)(run_us * 100 / wall) : 0,
+          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10),
+          (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) >> 10),
+          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10), tcp.active, tcp.time_wait,
+          (unsigned)(tcp.unread >> 10), tcp.ooseq, got_tcp ? "" : " (lwIP did not answer in 500 ms)");
+#if configUSE_TRACE_FACILITY && configGENERATE_RUN_TIME_STATS
+  // CPU per task since the last line, in % of one core; tasks under 1% left out.
+  const UBaseType_t n = uxTaskGetNumberOfTasks() + 4;
+  std::vector<TaskStatus_t> st(n);
+  uint32_t total = 0;
+  const UBaseType_t got = uxTaskGetSystemState(st.data(), n, &total);
+  const uint32_t dt = total - seen_total;
+  std::vector<Seen> next;
+  char buf[256];
+  int len = snprintf(buf, sizeof buf, "[prof] cpu:");
+  for (UBaseType_t i = 0; i < got; ++i) {
+    uint32_t before = 0;
+    bool known = false;
+    for (const Seen &s : seen)
+      if (s.task == st[i].xHandle) before = s.time, known = true;
+    next.push_back({st[i].xHandle, st[i].ulRunTimeCounter});
+    if (!known || !seen_total || !dt) continue;
+    const uint32_t pct = (uint32_t)((uint64_t)(st[i].ulRunTimeCounter - before) * 100 / dt);
+    if (pct >= 1 && len < (int)sizeof buf - 24)
+      len += snprintf(buf + len, sizeof buf - len, " %s %u%%", st[i].pcTaskName, (unsigned)pct);
+  }
+  seen = std::move(next);
+  seen_total = total;
+  A2E_LOG("%s\n", buf);
+#endif
+  run_us = 0;
+  passes = sleeps = 0;
+  t0_us = now;
+}
+
+}  // namespace prof
+#endif
+
 static constexpr const char *SEED_FOREVER = "5256000";  // minutes (10 years): seed-time "unset"
 
 // ---- The list (aria2 task only) --------------------------------------------
@@ -898,6 +990,9 @@ static void task(void *) {
       {"disk-cache", "2M"},
       {"max-concurrent-downloads", "2"},
       {"bt-max-peers", std::to_string(conf.max_peers)},
+      // While a torrent is slower than this, aria2 opens 5 more peer
+      // connections every 10 s, over bt-max-peers (ActivePeerConnectionCommand).
+      {"bt-request-peer-speed-limit", std::to_string(conf.peer_speed_limit)},
       {"bt-max-open-files", "4"},
       {"enable-dht", "true"},
       {"enable-dht6", "false"},
@@ -945,7 +1040,11 @@ static void task(void *) {
   bring_back();
   A2E_LOG("[engine] aria2 up, %u torrents on the list\n", (unsigned)entries.size());
 
-  uint32_t last = 0;
+  uint32_t last = 0, slept = now_ms();
+#if defined(A2E_PROFILE) && defined(ESP_PLATFORM)
+  prof::t0_us = esp_timer_get_time();
+  uint32_t prof_last = now_ms();
+#endif
   for (;;) {
     if (stop_wanted) {
       // aria2 tells the trackers, writes the .aria2 files and, in sessionFinal,
@@ -980,7 +1079,18 @@ static void task(void *) {
       carry_out(c);
       last = 0;  // publish at once
     }
+#if defined(A2E_PROFILE) && defined(ESP_PLATFORM)
+    const int64_t r0 = esp_timer_get_time();
     aria2::run(session, aria2::RUN_ONCE);
+    prof::run_us += esp_timer_get_time() - r0;
+    ++prof::passes;
+    if (now_ms() - prof_last >= 15000) {
+      prof_last = now_ms();
+      prof::line();
+    }
+#else
+    aria2::run(session, aria2::RUN_ONCE);
+#endif
     if (!events.empty()) {
       auto evs = std::move(events);
       events.clear();
@@ -992,7 +1102,17 @@ static void task(void *) {
       last = now_ms();
       publish();
     }
-    vTaskDelay(1);
+    // run() waits in select() for up to 1 s when nothing is ready, so the
+    // sleep only matters when it returns at once: during an integrity check,
+    // where it lets core 0's idle task feed the watchdog, and while data comes
+    // in, where it costs a tick a pass. yield_ms trades one for the other.
+    if (!conf.yield_ms || now_ms() - slept >= conf.yield_ms) {
+      vTaskDelay(1);
+      slept = now_ms();
+#if defined(A2E_PROFILE) && defined(ESP_PLATFORM)
+      ++prof::sleeps;
+#endif
+    }
   }
 }
 

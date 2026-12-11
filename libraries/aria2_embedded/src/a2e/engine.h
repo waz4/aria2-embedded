@@ -82,10 +82,18 @@ struct Config {
   const char *torrents = "torrents";    // .torrent files to offer (torrent_dir())
   const char *state = ".aria2e";        // list.txt, session.txt, dht.dat
   int max_peers = 8;                    // per torrent
+  // While a torrent is slower than this (bytes a second), aria2 opens 5 more
+  // peer connections every 10 s, over max_peers. aria2's default is 50 KB/s.
+  // Lower: fewer extra connections at start. Higher: more peers on slow swarms.
+  int peer_speed_limit = 50 * 1024;
   int listen_port = 6881;               // BitTorrent and DHT
   uint32_t task_stack = 24 * 1024;      // aria2's task; its peak is ~7 KB
   int task_priority = 2;
   int task_core = 0;
+  // 0: the task sleeps a tick after every pass of aria2's loop. N: only once N
+  // ms have gone by without one, so passes with data waiting run back to back.
+  // Keep it well under the task watchdog's 5 s.
+  uint32_t yield_ms = 0;
 };
 
 // Starts aria2 in its own task. Call once, after the network is up and the

@@ -1,0 +1,26 @@
+diff --git a/src/IteratableChunkChecksumValidator.cc b/src/IteratableChunkChecksumValidator.cc
+index 043d211..cf1cf9c 100644
+--- a/src/IteratableChunkChecksumValidator.cc
++++ b/src/IteratableChunkChecksumValidator.cc
+@@ -35,6 +35,7 @@
+ #include "IteratableChunkChecksumValidator.h"
+ 
+ #include <array>
++#include <vector>
+ #include <cstring>
+ #include <cstdlib>
+ 
+@@ -127,7 +128,12 @@ void IteratableChunkChecksumValidator::init()
+ std::string IteratableChunkChecksumValidator::digest(int64_t offset,
+                                                      size_t length)
+ {
+-  std::array<unsigned char, 4_k> buf;
++  // aria2-embedded: 64 KB reads instead of 4 KB on the stack, so a check of a
++  // torrent on the card makes a sixteenth of the FatFs/SDMMC calls. The buffer
++  // is on the heap (PSRAM: allocations of 4 KB and up go there) and no larger
++  // than the piece.
++  std::vector<unsigned char> buf(
++      std::min(static_cast<size_t>(64_k), std::max(length, static_cast<size_t>(1))));
+   ctx_->reset();
+   int64_t max = offset + length;
+   while (offset < max) {

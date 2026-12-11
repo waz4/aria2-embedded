@@ -14,8 +14,8 @@ That was N1 here, so N1 is now done and out of the top 10. N6 (more Wi-Fi RX
 buffers) lost its reason and is dropped. PR #1's logging also showed lwIP's 16 TCP
 connections all in use in 30 of 146 samples, which moves N2 up. N3, N4 and N7
 are less risky now that queued segments no longer hold Wi-Fi buffers. Each
-change is marked *After PR #1* below. Two small changes went in on this
-branch (see [On this branch](#on-this-branch)); neither was tried on the board.
+change is marked *After PR #1* below. Code for ten of them is in place, most of it
+behind build flags ([In the code](#in-the-code)). None of it has run on the board.
 
 Each idea has:
 
@@ -209,7 +209,7 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
 - **Gain:** mostly latency: the first seconds of each connection, DHT replies,
   tracker answers. Small for steady throughput: `examples/serial` with sleep on
   ran as fast as ESPTorrent with it off.
-- **Effort:** S. **Done on this branch** (`examples/serial/src/main.cpp`).
+- **Effort:** S. **Done** (`examples/serial/src/main.cpp`).
 - **Risk:** more power (~100 mA with the radio always on). Not a concern on USB power.
 - **Evidence:** [ESP-IDF: Wi-Fi power save](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/wifi-driver/wifi-performance-and-power-save.html).
 - **Measure:** time from adding the magnet to the first 100 KB.
@@ -262,7 +262,7 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
   engine (Oryx, a different library). At 450 KB/s that is ~15% of a core given
   back. The integrity check when a torrent is seeded again goes from CPU-bound
   (Debian's 750 MB: ~4.5 minutes of hashing) to card-bound (see S2).
-- **Effort:** S. **Done on this branch, opt-in:** `patches/0007` adds an mbedtls
+- **Effort:** S. **Done, opt-in:** `patches/0007` adds an mbedtls
   SHA-1 to `InternalMessageDigestImpl.cc`, used when building with
   `-DA2_SHA1_MBEDTLS`. Tested on the Mac against Python's SHA-1 with mbedtls in
   software; built for the board; not run on it.
@@ -501,7 +501,7 @@ before the next.
 |---|---|---|---|---|
 | 1 | [P1](#p1-measure-before-tuning) Measure where the time goes | says which of the rest matter | S–M | none |
 | 2 | [N2](#n2-as-many-tcp-connections-as-sockets-config_lwip_max_active_tcp32) 32 TCP connections | more peers when they churn; the 16 were all used in PR #1's runs | S | low |
-| 3 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (on this branch, opt-in) | ~15% of a core; checks much faster | S | low |
+| 3 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (in the code, opt-in) | ~15% of a core; checks much faster | S | low |
 | 4 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 | 10–30% if CPU-bound | S | low |
 | 5 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | up to +25–50% on large swarms | S | medium |
 | 6 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps in the engine loop | a few % | S | low |
@@ -517,18 +517,54 @@ them: 450 KB/s hasn't been measured with the copy on yet.
 Next in line: C4 (`-O2` for ESP-IDF), S6 (4 MB cache), U3 (upload
 limit), M1 (smaller stack), S4 (writer task, the largest change).
 
-## On this branch
+## In the code
 
-Both untested on hardware; `pio run -e waveshare_amoled_18_fast` builds in
-`examples/serial` with and without `-DA2_SHA1_MBEDTLS`.
+None of this has run on the board yet. `pio run -e waveshare_amoled_18_fast`
+builds in `examples/serial` with all the flags below on at once. Settings that
+could change behaviour are off unless a build flag turns them on, so each idea
+can be measured alone. In `examples/serial`, put the flags in front of the build:
 
-- **`examples/serial/src/main.cpp`:** `WiFi.setSleep(false)`, as ESPTorrent
-  has (N8). This also makes the example's benchmark match ESPTorrent's.
-- **`libraries/aria2/patches/0007-sha1-on-mbedtls-opt-in.patch`:** SHA-1 through
-  mbedtls when built with `-DA2_SHA1_MBEDTLS` (C3). Off by default. To try it:
-  add `-DA2_SHA1_MBEDTLS` to an environment's `build_flags` (PlatformIO passes
-  them to libraries too). The first build after pulling fetches and patches
-  aria2 again (`fetch.py`).
+```sh
+PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_TASK_CORE=1" pio run -e waveshare_amoled_18_fast -t upload -t monitor
+```
+
+| Idea | Where | On by default? | To try it |
+|---|---|---|---|
+| P1 | `engine.cpp`, under `A2E_PROFILE` | no | `-DA2E_PROFILE`: every 15 s, two `[prof]` lines (below) |
+| N2 | `idf/sdkconfig.fast`: `CONFIG_LWIP_MAX_ACTIVE_TCP=32` | yes, `*_fast` builds | compare with the previous build |
+| B1 | `idf/sdkconfig.fast`: no `CONFIG_SPIRAM_MEMTEST` | yes, `*_fast` builds | time from reset to "aria2 up" |
+| C3 | `patches/0007`, under `A2_SHA1_MBEDTLS` | no | `-DA2_SHA1_MBEDTLS` |
+| C1 | `Config::task_core` (existed) | no (core 0) | `-DA2E_TASK_CORE=1` (example only) |
+| N3 | `Config::max_peers` (existed) | no (8) | `-DA2E_MAX_PEERS=16` (example only) |
+| N4 | `Config::peer_speed_limit`, passed to `bt-request-peer-speed-limit` | aria2's own 50 KB/s | `-DA2E_PEER_SPEED_LIMIT=20480` (example only) |
+| C2 | `Config::yield_ms` | no (a tick after every pass) | `-DA2E_YIELD_MS=50` (example only) |
+| S2 | `patches/0008`: 64 KB reads in integrity checks, on the heap | yes | seed a downloaded torrent again; time the check |
+| N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | yes | (as ESPTorrent) |
+
+The two lines `A2E_PROFILE` prints:
+
+```
+[prof] 9120 passes, 9120 sleeps, in run() 41% of the time | heap int 180 KB free, low 150 KB, psram 5100 KB | tcp 9 active, 2 time-wait, unread 3 KB, ooseq 0 pbufs
+[prof] cpu: aria2 38% IDLE0 40% IDLE1 97% wifi 9% tiT 11%
+```
+
+(The figures are made up, to show the format.) How to read them:
+
+- **`in run()`** is the share of wall time spent in aria2's loop. That includes
+  `select()` waiting, so a high figure isn't the same as busy.
+- **`cpu: aria2`** is the share of one core the task actually used. If it's
+  near 100%, or `IDLE0` is near 0 with aria2 on core 0, the CPU ideas (C1–C4)
+  can pay off. If it's low, the limit is elsewhere.
+- **`unread`** is data lwIP has received that aria2 hasn't read yet. Near 0
+  means aria2 keeps up, as in PR #1's evening runs, and the limit is the
+  network or the peers. Large and growing means the board is the limit.
+- **`ooseq`** is PR #1's stall signal: near 32 was a stall before the fix, and
+  it should stay low now.
+- **`tcp N active`** against 32 shows whether N2's higher limit gets used.
+
+The `cpu:` line needs FreeRTOS run-time stats, which Arduino's ESP-IDF config
+already has, so it works in the plain environments too. Without `A2E_PROFILE`,
+none of this is compiled in.
 
 ## Sources
 

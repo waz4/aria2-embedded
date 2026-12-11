@@ -90,6 +90,21 @@ void setup() {
     cfg.storage.fatfs_drive = sdcard::drive();
   }
 #endif
+  // Knobs for measuring the ideas in docs/ideas-performance.md, one at a time:
+  // PLATFORMIO_BUILD_FLAGS="-DA2E_TASK_CORE=1" pio run -e ... (also A2E_PROFILE,
+  // A2_SHA1_MBEDTLS, which the libraries read themselves).
+#ifdef A2E_TASK_CORE
+  cfg.task_core = A2E_TASK_CORE;  // C1: 1 puts aria2 beside loop(), away from Wi-Fi and lwIP
+#endif
+#ifdef A2E_MAX_PEERS
+  cfg.max_peers = A2E_MAX_PEERS;  // N3
+#endif
+#ifdef A2E_PEER_SPEED_LIMIT
+  cfg.peer_speed_limit = A2E_PEER_SPEED_LIMIT;  // N4, bytes a second
+#endif
+#ifdef A2E_YIELD_MS
+  cfg.yield_ms = A2E_YIELD_MS;  // C2
+#endif
   engine::begin(cfg);
   Serial.println("type a magnet link and Enter");
 }

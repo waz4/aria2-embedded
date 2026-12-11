@@ -52,6 +52,15 @@ CONFIG_ESP_WIFI_RX_BA_WIN=6
 # peers per torrent and whatever else the firmware runs (a web server): with two
 # torrents running, peer connections failed for want of a socket.
 CONFIG_LWIP_MAX_SOCKETS=32
+# lwIP's own cap on TCP connections, TIME_WAIT included, was still 16: with
+# one torrent downloading and one seeding, all 16 were in use in 30 of 146
+# samples (docs/optimisations.md), and lwIP doesn't close one to open another.
+# A connection costs ~200 bytes. Not measured yet (docs/ideas-performance.md, N2).
+CONFIG_LWIP_MAX_ACTIVE_TCP=32
+
+# ---- Boot ----------------------------------------------------------------------
+# No PSRAM test at boot: ~2 s for 8 MB, on every reset (ideas-performance.md, B1).
+# CONFIG_SPIRAM_MEMTEST is not set
 
 # Arduino core log level 0, as in the prebuilt envs (PlatformIO passes
 # CORE_DEBUG_LEVEL=0 there). Level 1 prints every failed touch poll on I2C.
