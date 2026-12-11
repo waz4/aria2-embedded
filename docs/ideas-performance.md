@@ -401,6 +401,37 @@ sleep off. Whether sleep off is faster hasn't been measured.
   [arduino-esp32#12480](https://github.com/espressif/arduino-esp32/issues/12480) on line size.
 - **Measure:** the benchmark, the internal heap minimum.
 
+### C6. In a firmware with a screen: the screen on core 0, aria2 alone on core 1
+
+*Added 2026-12-11. For ESPTorrent, not the library.* The library already has
+what it needs (`Config::task_core`, `Config::task_priority`); the change is
+where the firmware runs its screen.
+
+- **What:** after C1, aria2 has core 1, but in ESPTorrent so does Arduino's
+  `loop()`, which runs the screen (LVGL), buttons, the web page and settings.
+  aria2 at priority 2 is above `loop()` at 1 and is busy ~97% of the time, so
+  on a shared core the screen gets only the 1 ms sleeps between passes. Move the
+  screen to core 0 instead, at priority 1, beside Wi-Fi (23) and lwIP (18):
+  either `CONFIG_ARDUINO_RUNNING_CORE=0` (moves all of `loop()`, web page
+  included) or a screen task of its own pinned to core 0.
+- **Gain:** aria2 keeps all of core 1, as in `examples/serial` (754 KB/s
+  after C1). Wi-Fi and lwIP pre-empt the screen, so they shouldn't slow down:
+  core 0 was 43% idle at 754 KB/s, and pixels go to the AMOLED by DMA.
+- **Effort:** S–M: a sdkconfig line, or a task for LVGL in ESPTorrent.
+- **Risk:** medium. The screen is the lowest priority on core 0, so it slows
+  as downloads speed up: core 0 would fill at roughly 1.2–1.4 MB/s (estimated
+  from C1's run), and then the screen stutters while the download keeps going.
+  A display driver that disables interrupts while it works would delay Wi-Fi
+  slightly. The screen's frame buffers share PSRAM bandwidth with aria2 on
+  either core.
+- **Evidence:** C1's run ([C1 measured](#measured-aria2-on-core-1-c1-2026-12-11));
+  ESPTorrent's `src/main.cpp` (`lv_timer_handler()` in `loop()`) and
+  `src/engine.cpp` (aria2 pinned to core 0 at priority 2).
+- **Measure:** in ESPTorrent, the benchmark with two layouts, alternating:
+  aria2 on core 1 at priority 1 sharing it with `loop()`, and aria2 alone on
+  core 1 with the screen on core 0. Watch how the screen feels during the
+  download too, not only the speed.
+
 **Not worth it now:**
 
 - **Zero-copy receive.** Four copies of 450 KB/s through PSRAM cost a few % of
@@ -624,6 +655,8 @@ nearly full and aria2 lags behind the network. C2 went down to 8.
 up. U3 joined at 10.
 
 Next in line: N7 (64 KB window), S4 (writer task, the largest change).
+For ESPTorrent once it uses the new library: C6 (screen on core 0, aria2
+alone on core 1).
 
 ## In the code
 
