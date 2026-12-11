@@ -1,0 +1,552 @@
+# Performance ideas: what to try next
+
+Ranked ideas for making aria2-embedded faster, smaller and quicker to start,
+after the optimisation pass in [optimisations.md](optimisations.md) (226 → 454
+KB/s). They come from reading this library, aria2's sources, ESP-IDF 5.5 and
+what others publish about ESP32 networking and small BitTorrent clients.
+
+**None of these was measured.** The figures under "Expected gain" are estimates
+with their reasoning, so they can be checked.
+
+**Updated after PR #1 was merged (2026-12-10).** It found and fixed the
+connection stalls with `CONFIG_LWIP_L2_TO_L3_COPY=y`, measured on the board.
+That was N1 here, so N1 is now done and out of the top 10. N6 (more Wi-Fi RX
+buffers) lost its reason and is dropped. PR #1's logging also showed lwIP's 16 TCP
+connections all in use in 30 of 146 samples, which moves N2 up. N3, N4 and N7
+are less risky now that queued segments no longer hold Wi-Fi buffers. Each
+change is marked *After PR #1* below. Two small changes went in on this
+branch (see [On this branch](#on-this-branch)); neither was tried on the board.
+
+Each idea has:
+
+- **Gain:** what it should change, and roughly how much.
+- **Effort:** S (a setting or a few lines), M (a day or less, a small patch), L (several days, a real patch to aria2).
+- **Risk:** what could go wrong.
+- **Evidence:** the code or source behind it.
+- **Measure:** how to check it with the method in [optimisations.md](optimisations.md#how-it-was-measured).
+
+The [top 10](#top-10) is at the end.
+
+## Where the time goes now (estimates)
+
+Speed was 440–507 KB/s on two different Wi-Fi networks, in ESPTorrent and in
+`examples/serial`. A ceiling that stays put across networks suggests a limit on
+the board, not the swarm. Nothing has measured it yet. From the code, at 450
+KB/s these use a share of the aria2 task's time:
+
+| Work | Where | Rough cost at 450 KB/s |
+|---|---|---|
+| SHA-1 of every piece, in software | aria2's own `crypto_hash.cc` (`USE_INTERNAL_MD`) | ~2.8 MB/s on an S3 in software ([Oryx benchmark](https://oryx-embedded.com/benchmark/espressif/crypto-esp32-s3.html)): ~15% of one core |
+| SD writes, 16 KB per command, 1-bit bus | `WrDiskCacheEntry::writeToDisk`, in the aria2 task | ~28 commands a second at a few ms each: 10–20% of the task's time blocked |
+| Peer pieces landing out of order | `BtPieceMessage::checkPieceHash` reads the piece back to hash it | rare while one peer fills one piece |
+| Copies: Wi-Fi buffer → lwIP pbuf → `resbuf_` → message → disk-cache cell → DMA bounce buffer | `L2_TO_L3_COPY` (PR #1), `PeerConnection.cc`, `BtPieceMessage.cc`, SDMMC driver | five copies of 450 KB/s through PSRAM: a few % of a core. PR #1 measured no speed cost from the first one |
+| ARC4 when MSE is negotiated | `InternalARC4Encryptor` | ~2% of a core |
+
+The aria2 task also runs on core 0 at priority 2, beside the Wi-Fi task
+(priority 23) and lwIP's tcpip task (18), which preempt it. Core 1 only runs
+Arduino's `loop()` (`examples/serial`) or the screen (ESPTorrent).
+
+So the first thing worth doing is measuring where the time goes (idea
+[P1](#p1-measure-before-tuning)). The rest are ranked on these estimates.
+
+*After PR #1:* its evening runs give one data point. At 125–140 KB/s, aria2
+had under 1 KB of unread data on average, so the board was waiting for the
+network, not the other way round. That run was limited upstream (weak signal),
+so it says nothing about the 450 KB/s ceiling. A morning run with the fix
+hasn't been done yet, and that's where P1's numbers matter.
+
+## How to measure
+
+The method in [optimisations.md](optimisations.md#how-it-was-measured) stays:
+Debian's netinst magnet, deleted and added again, 15 minutes, polled every 15
+s, "last 5 min" and "whole run" in KB/s. Runs vary by about ±30%, so:
+
+- **Alternate A and B** (A, B, A, B) on the same evening, at least two runs each,
+  rather than all of A then all of B.
+- **Write down the peer count** with each poll: half the ideas below change it,
+  and a run with 4 peers can't be compared with one with 12.
+- **Add three numbers** to the 15-second poll, where an idea needs them:
+  - the internal heap's minimum free (`heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)`);
+  - CPU use per task (`vTaskGetRunTimeStats`, needs `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS`, fast builds only);
+  - for ideas about starting, the time from reset to "aria2 up" and to the first 100 KB.
+- **Seeding** has no benchmark yet. Idea [U1](#u1-a-seeding-benchmark) adds one.
+
+## P. Profiling
+
+### P1. Measure before tuning
+
+- **What:** a fast-build variant with FreeRTOS run-time stats on, printing CPU
+  per task every 15 s, plus timers around four things in the aria2 task: the
+  `select()` wait, piece hashing, disk-cache flushes, and the whole `run()` pass.
+- **Gain:** none by itself. It says which of the ideas below can pay off. If
+  the aria2 task is idle half the time, CPU ideas (C1–C4) won't help and the
+  swarm or the network is the limit (N2–N4). If it is busy, they will.
+- **Effort:** S–M. Run-time stats are a setting; the timers are a few lines
+  in `engine.cpp` and two aria2 call sites, behind a build flag.
+- **Risk:** none for normal builds (behind a flag).
+- **Evidence:** [ESP-IDF FreeRTOS run-time stats](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/system/freertos_idf.html).
+  *After PR #1:* the stall investigation logged per-second lwIP counters
+  (out-of-order pbufs, TCP segments received, unread bytes per socket). That
+  logging was temporary and isn't in the repo. Adding it back behind the same
+  flag is the cheapest way to tell "board waits on network" from "network
+  waits on board".
+- **Measure:** one 15-minute run of the current fast build, with the numbers.
+
+## N. Network: lwIP and Wi-Fi
+
+These need the `*_fast` environments (ESP-IDF built from source), and changes go
+in `examples/serial/idf/sdkconfig.fast`.
+
+### N1. Let lwIP free Wi-Fi receive buffers at once (`CONFIG_LWIP_L2_TO_L3_COPY=y`): done in PR #1
+
+*After PR #1:* done and measured. It is in `sdkconfig.fast`, and
+[optimisations.md](optimisations.md#fixed-connection-stalls) has the cause and
+the runs: no stall in 45 min with it, 3 in 20 min without, and no measurable
+speed cost. The mechanism was the one guessed here, but narrower: the Wi-Fi
+buffers were held by segments waiting in **out-of-order** queues (32 of them in
+every stall), not by data waiting for aria2 to read.
+
+Left to check: a morning run on a quiet network, to see that the fix keeps the
+440–507 KB/s. PR #1's runs were at 125–140 KB/s, limited upstream.
+
+### N2. As many TCP connections as sockets (`CONFIG_LWIP_MAX_ACTIVE_TCP=32`)
+
+- **What:** `sdkconfig.fast` raised sockets to 32, but lwIP still allows only
+  16 active TCP connections, TIME_WAIT included. lwIP doesn't kill a connection
+  of the same priority to make room, so new connections just fail.
+- **Gain:** more peers in practice, mostly with two torrents or after a burst
+  of reconnects. No gain on the one-torrent benchmark unless peers churn.
+  *After PR #1:* its logging found all 16 in use in 30 of 146 samples, with
+  one torrent downloading and one seeding. So the limit is reached, not just
+  possible.
+- **Effort:** S.
+- **Risk:** low: a TCP PCB is ~200 bytes.
+- **Evidence:** `sdkconfig.waveshare_amoled_18_fast` has `CONFIG_LWIP_MAX_ACTIVE_TCP=16`;
+  ESP-IDF's `memp.c`; [optimisations.md, "Also seen"](optimisations.md#fixed-connection-stalls).
+- **Measure:** the two-torrent case (one seeding, one downloading): peer count of each.
+
+### N3. More peers per torrent (`bt-max-peers` 8 → 16–24)
+
+- **What:** the engine connects to at most 8 peers per torrent
+  (`Config::max_peers`); in the benchmark it had about 6. Desktop clients use
+  50–200. Each peer's upload is shared among its own downloaders, so speed
+  grows with the number of peers until something on the board runs out.
+- **Gain:** possibly the largest of all, if the board is waiting on peers
+  rather than on its CPU (P1 says which). 25–50% is plausible on a large swarm;
+  none if the board is the limit.
+- **Effort:** S: `Config::max_peers`. After N2.
+- **Risk:** medium. Each peer costs ~65 KB of PSRAM (`PeerConnection`'s
+  receive buffer). 24 peers is ~1.6 MB of PSRAM. *After PR #1:* the Wi-Fi
+  buffer risk is gone. Received data is now in lwIP pbufs (PSRAM, at most 8
+  out-of-order per connection) and no longer in the 32 Wi-Fi buffers, so more
+  peers can't starve the driver the way the stalls did. Socket budget: 32 sockets, minus DHT,
+  listening, trackers, the firmware's own.
+- **Evidence:** aria2's default is 55 ([aria2c manual](https://aria2.github.io/manual/en/html/aria2c.html#cmdoption-bt-max-peers));
+  [Transmission on low-memory routers](https://openwrt.org/docs/guide-user/services/downloading_and_filesharing/transmission)
+  settled around 24 peers for full speed with a 2 MB cache.
+- **Measure:** the benchmark with 8, 16, 24: speed, peer count, internal heap
+  minimum, stalls.
+
+### N4. Know what `bt-request-peer-speed-limit` does
+
+- **What:** while a torrent downloads slower than this (aria2's default: 50
+  KB/s), aria2 opens 5 more connections every 10 seconds **without regard to
+  `bt-max-peers`** (`ActivePeerConnectionCommand.cc:98–117`). That happens at
+  every start and during every stall: the peer count going from 6 to 8–13 in
+  the stalls is probably this. *After PR #1:* confirmed in
+  [optimisations.md](optimisations.md#fixed-connection-stalls), where it filled
+  lwIP's 16 TCP connections. With the stalls fixed it matters mostly at start
+  and on slow swarms.
+- **Gain:** setting it on purpose. Two choices:
+  - **Lower** (say 10K): fewer connections at start and in a stall, so the
+    socket and Wi-Fi buffer budget isn't blown in the moment it is shortest.
+  - **Higher** (say 300K): aria2 adds peers whenever speed is below that,
+    an automatic version of N3. Needs N2 first.
+- **Effort:** S: one option in `engine.cpp`. A cap on total connections
+  (`getConnections() < 2 * max_peers`) would be a small aria2 patch.
+- **Risk:** low for the lower value; the higher one has N3's risks.
+- **Evidence:** aria2's source, above; the [manual](https://aria2.github.io/manual/en/html/aria2c.html#cmdoption-bt-request-peer-speed-limit).
+- **Measure:** time to first 250 KB/s, and peer count during the first 5
+  minutes.
+
+### N5. Wi-Fi and lwIP code in IRAM (`CONFIG_ESP_WIFI_IRAM_OPT`, `CONFIG_ESP_WIFI_RX_IRAM_OPT`, `CONFIG_LWIP_IRAM_OPTIMIZATION`)
+
+- **What:** Espressif's iperf configuration puts the Wi-Fi and lwIP hot paths
+  in IRAM so they don't run from flash through the cache. All three are off in
+  the fast build.
+- **Gain:** fewer cycles per packet on core 0. It matters only if core 0 is
+  busy (P1). 450 KB/s is 3.6 Mbit/s, far below what the radio does, so no gain
+  if the CPU is idle. Maybe 5–10% if it isn't.
+- **Effort:** S.
+- **Risk:** medium: ~44 KB of internal RAM (15 + 16 + 13 KB), the scarcest
+  thing on the board; ESPTorrent's screen buffers compete for it.
+- **Evidence:** [Wi-Fi performance and power save, "How to improve Wi-Fi performance"](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/wifi-driver/wifi-performance-and-power-save.html).
+- **Measure:** the benchmark, plus the internal heap minimum and core 0's idle time.
+
+### N6. Try the Wi-Fi RX buffers again: dropped after PR #1
+
+*After PR #1:* the new reason given here was that the stalls pointed at
+running out of RX buffers. PR #1 confirmed that and fixed it with
+`L2_TO_L3_COPY`, which gives each buffer back as soon as its frame is copied.
+The earlier measurement (370 against 372 KB/s) stands, so this goes back to
+"not again" unless P1 shows the driver dropping frames with the copy on.
+
+### N7. 64 KB TCP window, for far peers only
+
+- **What:** 32 KB lets a peer send ~650 KB/s at 50 ms round trip, ~220 KB/s at
+  150 ms. lwIP takes up to 65535 without window scaling.
+- **Gain:** only for peers far away; nothing for close ones. Small.
+- **Effort:** S. **Risk:** low to medium. Before PR #1 this doubled what each
+  peer could hold in Wi-Fi buffers. Now it doubles the PSRAM it can hold in
+  lwIP pbufs. Do it after N3, if P1 shows far peers.
+- **Measure:** the benchmark, and the out-of-order pbuf count PR #1 logged.
+
+### N8. Wi-Fi modem sleep off
+
+- **What:** Arduino starts Wi-Fi with modem sleep (`WIFI_PS_MIN_MODEM`): the
+  radio dozes between beacons, and packets for it wait at the access point.
+  ESPTorrent already calls `WiFi.setSleep(false)`; `examples/serial` didn't.
+- **Gain:** mostly latency: the first seconds of each connection, DHT replies,
+  tracker answers. Small for steady throughput: `examples/serial` with sleep on
+  ran as fast as ESPTorrent with it off.
+- **Effort:** S. **Done on this branch** (`examples/serial/src/main.cpp`).
+- **Risk:** more power (~100 mA with the radio always on). Not a concern on USB power.
+- **Evidence:** [ESP-IDF: Wi-Fi power save](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/wifi-driver/wifi-performance-and-power-save.html).
+- **Measure:** time from adding the magnet to the first 100 KB.
+
+**Not again:** a block-ack window of 32 (`CONFIG_ESP_WIFI_RX_BA_WIN`) fell to
+~150 KB/s and stays at 6. AMPDU is on in both directions already.
+
+## C. CPU
+
+### C1. Run aria2 on core 1
+
+- **What:** `Config::task_core` defaults to 0, where the Wi-Fi task (priority
+  23) and lwIP (18) take precedence over aria2 (2). Core 1 is almost idle in
+  `examples/serial`. On core 1, aria2's parsing, hashing and disk writes run
+  alongside the network stack instead of between its packets.
+- **Gain:** if P1 shows the aria2 task busy, 10–30%. If not, nothing.
+- **Effort:** S: `cfg.task_core = 1` in the firmware, or the default in `engine.h`.
+- **Risk:** low in `examples/serial`. In ESPTorrent the screen runs on core 1,
+  so the UI would share it with aria2 (aria2 at priority 2 is above `loop()` at
+  1). Also: FreeRTOS's idle-task watchdog checks only core 0 here
+  (`CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0`), which makes C2 safer on core 1.
+- **Evidence:** `engine.h` (`task_core = 0`), `sdkconfig.arduino`
+  (`CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0`, `CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0`).
+- **Measure:** the benchmark with `task_core` 0 and 1, alternating.
+
+### C2. Fewer sleeps in the engine loop
+
+- **What:** the engine calls `vTaskDelay(1)` after every `run()` pass
+  (`engine.cpp`). `run(RUN_ONCE)` already blocks in `select()` for up to 1 s
+  when nothing is ready, so the delay only costs time when data is waiting.
+  It is there for one case: during an integrity check `run()` returns at once,
+  and without a sleep the task would starve core 0's idle task and trip the
+  watchdog.
+- **Gain:** a 1 ms pause after each pass while data comes in. Likely a few %;
+  more with more peers.
+- **Effort:** S. Sleep only if the task hasn't slept for 50 ms, or only when
+  `run()` came back in under 1 ms twice in a row.
+- **Risk:** low with the 50 ms rule; the watchdog would say if it's wrong.
+- **Evidence:** `DownloadEngine::waitData()` (1 s `select()` timeout),
+  patch 0004, `CONFIG_ESP_TASK_WDT_TIMEOUT_S=5`.
+- **Measure:** the benchmark; and that an integrity check of a seeded torrent
+  doesn't trip the watchdog.
+
+### C3. SHA-1 on the S3's accelerator
+
+- **What:** aria2 hashes each piece with its own software SHA-1. mbedtls's
+  SHA-1 in ESP-IDF runs on the S3's SHA engine (`CONFIG_MBEDTLS_HARDWARE_SHA=y`
+  in Arduino's build too), and ESP-IDF handles input in PSRAM.
+- **Gain:** SHA-1 in software is ~2.8 MB/s on an S3 and ~25 MB/s on its SHA
+  engine (Oryx, a different library). At 450 KB/s that is ~15% of a core given
+  back. The integrity check when a torrent is seeded again goes from CPU-bound
+  (Debian's 750 MB: ~4.5 minutes of hashing) to card-bound (see S2).
+- **Effort:** S. **Done on this branch, opt-in:** `patches/0007` adds an mbedtls
+  SHA-1 to `InternalMessageDigestImpl.cc`, used when building with
+  `-DA2_SHA1_MBEDTLS`. Tested on the Mac against Python's SHA-1 with mbedtls in
+  software; built for the board; not run on it.
+- **Risk:** low. A wrong hash would fail every piece at once ("Bad piece
+  hash"), which the first minute shows. The SHA engine is shared with TLS,
+  which this build doesn't use.
+- **Evidence:** [Oryx crypto benchmark, ESP32-S3](https://oryx-embedded.com/benchmark/espressif/crypto-esp32-s3.html);
+  ESP-IDF `components/mbedtls/port/sha/core/sha.c` (copies PSRAM input for DMA when needed).
+- **Measure:** the benchmark with and without the flag; and the time to check
+  a finished Debian download when it is seeded again (`add_seed`).
+
+### C4. ESP-IDF compiled for speed (`CONFIG_COMPILER_OPTIMIZATION_PERF`)
+
+- **What:** the fast build compiles ESP-IDF (lwIP, Wi-Fi glue, FreeRTOS, FatFs,
+  the SD driver) with `-Os`, as Arduino does. aria2 itself is already `-O2`
+  (`library.json`).
+- **Gain:** a few % on core 0's network work; matters only if P1 shows it busy.
+- **Effort:** S. **Risk:** low: a bigger image (there is room: ~2–3 MB of 6.25 MB).
+- **Evidence:** `sdkconfig.waveshare_amoled_18_fast` has `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`;
+  [ESP-IDF speed optimisation guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/performance/speed.html).
+- **Measure:** the benchmark, and the image size.
+
+### C5. A 64 KB data cache for PSRAM
+
+- **What:** everything aria2 allocates is in PSRAM (`psram_new.cpp`), behind
+  the S3's 32 KB data cache. `CONFIG_ESP32S3_DATA_CACHE_64KB` doubles it.
+- **Gain:** unknown; fewer cache misses in aria2's peer and piece bookkeeping.
+  0–10%.
+- **Effort:** S (fast builds only). **Risk:** medium: 32 KB less internal RAM.
+  The line size must suit octal PSRAM (`CONFIG_ESP32S3_DATA_CACHE_LINE_64B`).
+- **Evidence:** [ESP-IDF external RAM guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/external-ram.html)
+  (large PSRAM accesses fall back to PSRAM speed past the cache);
+  [arduino-esp32#12480](https://github.com/espressif/arduino-esp32/issues/12480) on line size.
+- **Measure:** the benchmark, the internal heap minimum.
+
+**Not worth it now:**
+
+- **Zero-copy receive.** Four copies of 450 KB/s through PSRAM cost a few % of
+  a core. aria2's message parser would need rewriting for it.
+- **PSRAM at 120 MHz.** Espressif lists temperature limits for octal 120 MHz;
+  not worth a board that misbehaves when warm.
+
+## S. Storage: SD card and FatFs
+
+### S1. Fast seek on FAT32 cards
+
+- **What:** FatFs seeks by following the file's cluster chain. Going backwards
+  it starts from the first cluster. On exFAT with a contiguous file that's a
+  loop with no card reads. **On FAT32 it reads the FAT**: a 750 MB file in 32 KB
+  clusters is ~24,000 clusters, one FAT sector per 128, so up to ~190 sector
+  reads for one backwards seek, ~0.1–0.2 s. aria2 picks pieces in random
+  order, so about half its seeks go backwards. FatFs's fast seek keeps the
+  cluster map in RAM; for a file made contiguous by `f_expand` that map is 4
+  words.
+- **Gain:** large on FAT32 cards, nothing on exFAT. The benchmark card is exFAT,
+  but SD cards of 32 GB and less come as FAT32.
+- **Effort:** M. `FF_USE_FASTSEEK` in `fatfs_exfat/ffconf.h`, and in
+  `big_file.cc` build the map (`f_lseek(f, CREATE_LINKMAP)`) once a file is
+  full size. A file in fast-seek mode can't grow, so only for full-size files
+  (which `file-allocation=trunc` gives).
+- **Risk:** medium: FatFs's fast-seek rules (no growing, rebuild the map after
+  `f_truncate`).
+- **Evidence:** `fatfs_exfat/ff.c`, `f_lseek` (from line 4477) and `get_fat`;
+  [FatFs `f_lseek`, fast seek](https://elm-chan.org/fsw/ff/doc/lseek.html).
+- **Measure:** the benchmark on the same card formatted FAT32, with and
+  without; and a seeding run (U1).
+
+### S2. Bigger reads when checking a torrent
+
+- **What:** aria2 checks a torrent (seeded again, or after a crash) by reading
+  4 KB at a time (`IteratableChunkChecksumValidator.cc:130`, `Piece.cc`
+  `updateHashWithRead`), each one SD command. 64 KB reads into a PSRAM buffer
+  need a quarter of the commands with the DMA bounce buffer of 16 KB.
+- **Gain:** the check of a large torrent, with C3: perhaps 2–3× faster.
+  Nothing for downloads.
+- **Effort:** S: an aria2 patch of a few lines.
+- **Risk:** low: a heap buffer instead of a stack array.
+- **Measure:** time for `add_seed` on a finished Debian download, before and after.
+
+### S3. Time the slow start of contiguous files
+
+- **What:** `file-allocation=trunc` with `f_expand` made the start slower: 7
+  minutes to reach 250 KB/s, against 3–4 without it. Nothing says why yet.
+  `f_expand` scans the allocation bitmap for a free run; on a large, nearly
+  full card that can take a while, and aria2 waits for it in its task.
+- **Gain:** minutes off the start of each new download, if the cause is found.
+- **Effort:** S to find out: a log line with how long `a2big_ftruncate` takes.
+- **Risk:** none to measure.
+- **Measure:** the log line, then the benchmark's whole-run figure.
+
+### S4. Writes off the aria2 task
+
+- **What:** when a piece is complete and checked, aria2 writes it to the card in
+  its own task (`BtPieceMessage.cc:269`, `flushWrCache`), and so does the cache
+  when it passes 2 MB. A 256 KB piece is 16 SD commands on a 1-bit bus, tens of
+  ms in which no socket is read. A writer task (on core 1) with a queue would
+  let aria2 carry on.
+- **Gain:** 10–20% of the aria2 task's time back, if P1 shows writes are that
+  large. Matters more with more peers.
+- **Effort:** L: aria2 frees the cache cells after writing and reports errors
+  in place; both have to move to the writer, and a read of a piece still
+  queued has to come from the queue.
+- **Risk:** high: a crash or full card in between, and pieces counted as on
+  the card before they are.
+- **Measure:** P1's flush timer first; the benchmark after.
+
+### S5. A 4-bit SD bus where the board has one
+
+- **What:** the Waveshare environment uses a 1-bit bus (`SD_D0` only, 5 MB/s at
+  40 MHz). `sdcard::Pins` takes D1–D3 already. On a board wired for 4 bits, the
+  bus is up to 4× faster.
+- **Gain:** little for downloads at 450 KB/s; a lot for checking (S2) and seeding.
+- **Effort:** S where the pins exist. **Risk:** none.
+- **Evidence:** [nopnop2002/esp-idf-sd-bench](https://github.com/nopnop2002/esp-idf-sd-bench) (1-line vs 4-line);
+  [Espressif forum, slow 1-bit writes on an S3](https://esp32.com/viewtopic.php?p=147525).
+- **Measure:** S2's check time.
+
+### S6. A 4 MB disk cache
+
+- **What:** `disk-cache=2M` took 281 → 306 KB/s. With 8 MB of PSRAM and
+  4–7 MB free during downloads, 4 MB fits.
+- **Gain:** small: fewer forced flushes of unfinished pieces, which matters
+  more with more peers (N3) each filling a different piece.
+- **Effort:** S. **Risk:** low: 2 MB more PSRAM; watch the free PSRAM figure.
+- **Measure:** the benchmark with N3.
+
+**Not worth it now:** a larger DMA bounce buffer
+(`unaligned_multi_block_rw_max_chunk_size` above 32). aria2 writes 16 KB at a
+time, so the 16 KB buffer already takes each write in one command; a larger one
+helps only bigger reads (S2) and costs internal RAM on every transfer.
+
+## U. Upload and seeding
+
+Most peers unchoke whoever uploads to them, so upload buys download.
+
+### U1. A seeding benchmark
+
+- **What:** there is none. Proposal: seed a finished Debian netinst with the
+  latest release's magnet (a busy swarm), 15 minutes, upload KB/s polled every
+  15 s, with nothing downloading. Then the same with a download beside it.
+- **Effort:** S. **Measure:** this is the measure for U2–U4.
+
+### U2. Read whole pieces when seeding
+
+- **What:** with no operating-system page cache, every 16 KB block a peer asks
+  for is a separate SD read. Peers ask for a piece's blocks in order, so reading
+  the whole piece (or 64 KB) once into PSRAM and serving the next blocks from
+  there needs a fraction of the commands.
+- **Gain:** fewer SD commands for uploads (up to 16×); less time the aria2 task
+  is blocked while seeding and downloading at once.
+- **Effort:** M: a small per-file read-ahead in `big_file.cc`'s `a2big_read`,
+  dropped on any write to the same file.
+- **Risk:** medium: stale data if a write isn't seen. All writes go through
+  `a2big_write`, so this is checkable.
+- **Evidence:** libtorrent's [tuning guide](https://www.libtorrent.org/tuning-ref.html)
+  on read caches; `big_file.cc`.
+- **Measure:** U1.
+
+### U3. Keep some upload back
+
+- **What:** a full uplink delays the download's ACKs and slows it down. The
+  usual advice is an upload limit of ~80% of the line. aria2's default is no limit.
+- **Gain:** download speed when the home uplink is the bottleneck; none on
+  fibre.
+- **Effort:** S: `max-overall-upload-limit` (the engine can already set it).
+- **Risk:** low.
+- **Measure:** U1 with a download beside it, with and without a limit.
+
+### U4. The send buffer on its own
+
+- **What:** `CONFIG_LWIP_TCP_SND_BUF_DEFAULT` went from 5.7 KB to 16 KB with
+  the fast build and was never measured on its own. aria2 unchokes 3 peers plus
+  1 optimistic (`BtLeecherStateChoke.cc`), so 16 KB × 4 is small.
+- **Gain:** unknown; this checks that 16 KB is enough.
+- **Effort:** S. **Measure:** U1 at 16 and 32 KB.
+
+## M. Memory
+
+### M1. A smaller aria2 task stack
+
+- **What:** the task gets 24 KB (`Config::task_stack`); its peak was ~7 KB.
+  16 KB would give 8 KB of internal RAM back, for N5 or the screen.
+- **Effort:** S. **Risk:** medium: a deep path not seen yet. Log the stack's
+  high-water mark (`uxTaskGetStackHighWaterMark`) every minute for a week of
+  normal use first.
+- **Measure:** the high-water mark across downloads, seeding, DHT, magnet
+  metadata and integrity checks.
+
+### M2. Track the internal heap's minimum
+
+- **What:** every network idea above trades internal RAM for speed. Print the
+  minimum free internal heap with each poll (see [How to measure](#how-to-measure)),
+  and keep a floor: say 40 KB for the Wi-Fi driver.
+- **Effort:** S.
+
+## B. Starting up
+
+### B1. Skip the PSRAM test in fast builds (`CONFIG_SPIRAM_MEMTEST=n`)
+
+- **What:** the fast build initialises PSRAM in ESP-IDF's startup with the
+  memory test on (`CONFIG_SPIRAM_MEMTEST=y` in the generated sdkconfig).
+  Espressif gives ~1 s per 4 MB, so ~2 s for 8 MB.
+- **Gain:** ~2 s at every boot. **Effort:** S. **Risk:** low: a bad PSRAM
+  chip would show as crashes instead of a boot message.
+- **Evidence:** [ESP-IDF speed guide, startup time](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/performance/speed.html#improving-startup-time);
+  [ESP chip startup time optimisation](https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/advanced-development/performance/reduce-boot-time.html)
+  (S3: 319 → 27 ms of startup with all of it).
+- **Measure:** time from reset to "aria2 up", over serial.
+
+### B2. Join Wi-Fi faster
+
+- **What:** remember the access point's channel and BSSID after the first
+  join and pass them to `WiFi.begin(ssid, pass, channel, bssid)`; skips the
+  scan.
+- **Gain:** ~1–2 s at every boot. **Effort:** S (firmware). **Risk:** low: fall
+  back to a scan if it fails.
+- **Measure:** time from reset to an IP address.
+
+### B3. Seeding again without a long check
+
+- **What:** a torrent seeded again is checked in full (`CHECK` in `engine.cpp`):
+  minutes for a large one. C3 and S2 make it faster; skipping it for a torrent
+  the engine itself finished (and whose files haven't changed size or time) would
+  remove it.
+- **Effort:** M. **Risk:** medium: seeding a damaged file. aria2 doesn't hash
+  what it uploads, so a damaged piece would go out until peers reject it (and
+  ban the board).
+- **Measure:** time to seeding.
+
+## Top 10
+
+In the order to try them. Most are one line; each should be measured alone
+before the next.
+
+| # | Idea | Gain | Effort | Risk |
+|---|---|---|---|---|
+| 1 | [P1](#p1-measure-before-tuning) Measure where the time goes | says which of the rest matter | S–M | none |
+| 2 | [N2](#n2-as-many-tcp-connections-as-sockets-config_lwip_max_active_tcp32) 32 TCP connections | more peers when they churn; the 16 were all used in PR #1's runs | S | low |
+| 3 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (on this branch, opt-in) | ~15% of a core; checks much faster | S | low |
+| 4 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 | 10–30% if CPU-bound | S | low |
+| 5 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | up to +25–50% on large swarms | S | medium |
+| 6 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps in the engine loop | a few % | S | low |
+| 7 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
+| 8 | [S2](#s2-bigger-reads-when-checking-a-torrent) + [B1](#b1-skip-the-psram-test-in-fast-builds-config_spiram_memtestn) Faster checks, faster boot | check 2–3× faster; ~2 s off boot | S | low |
+| 9 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 10 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | 5–10% if core 0 is busy | S | medium |
+
+*After PR #1:* N1 is done, so it left the list, N2 moved up, and N5 came in at
+10. A run of the fast build with PR #1's fix should be the baseline for all of
+them: 450 KB/s hasn't been measured with the copy on yet.
+
+Next in line: C4 (`-O2` for ESP-IDF), S6 (4 MB cache), U3 (upload
+limit), M1 (smaller stack), S4 (writer task, the largest change).
+
+## On this branch
+
+Both untested on hardware; `pio run -e waveshare_amoled_18_fast` builds in
+`examples/serial` with and without `-DA2_SHA1_MBEDTLS`.
+
+- **`examples/serial/src/main.cpp`:** `WiFi.setSleep(false)`, as ESPTorrent
+  has (N8). This also makes the example's benchmark match ESPTorrent's.
+- **`libraries/aria2/patches/0007-sha1-on-mbedtls-opt-in.patch`:** SHA-1 through
+  mbedtls when built with `-DA2_SHA1_MBEDTLS` (C3). Off by default. To try it:
+  add `-DA2_SHA1_MBEDTLS` to an environment's `build_flags` (PlatformIO passes
+  them to libraries too). The first build after pulling fetches and patches
+  aria2 again (`fetch.py`).
+
+## Sources
+
+- aria2 1.37 sources (`libraries/aria2/upstream`, after `fetch_aria2.sh`): `DownloadEngine.cc`, `DefaultBtInteractive.cc`,
+  `PeerConnection.cc`, `BtPieceMessage.cc`, `Piece.cc`, `WrDiskCache*.cc`, `ActivePeerConnectionCommand.cc`,
+  `BtLeecherStateChoke.cc`, `IteratableChunkChecksumValidator.cc`, `InternalMessageDigestImpl.cc`.
+- ESP-IDF 5.5 (`~/.platformio/packages/framework-espidf`): `components/mbedtls/port/sha/core/`, lwIP and Wi-Fi Kconfig.
+- [ESP-IDF: Wi-Fi performance and power save](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/wifi-driver/wifi-performance-and-power-save.html)
+- [ESP-IDF: lwIP](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/lwip.html)
+- [ESP-IDF: speed optimisation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/performance/speed.html)
+- [ESP-IDF: external RAM](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/external-ram.html)
+- [ESP chip startup time optimisation](https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/advanced-development/performance/reduce-boot-time.html)
+- [Espressif forum: what L2_TO_L3_COPY does](https://esp32.com/viewtopic.php?p=10619)
+- [Oryx Embedded: crypto benchmark on the ESP32-S3](https://oryx-embedded.com/benchmark/espressif/crypto-esp32-s3.html)
+- [FatFs: `f_lseek` and fast seek](https://elm-chan.org/fsw/ff/doc/lseek.html)
+- [nopnop2002/esp-idf-sd-bench](https://github.com/nopnop2002/esp-idf-sd-bench)
+- [Espressif forum: slow 1-bit SD writes on an S3](https://esp32.com/viewtopic.php?p=147525)
+- [aria2c manual](https://aria2.github.io/manual/en/html/aria2c.html)
+- [libtorrent: tuning](https://www.libtorrent.org/tuning-ref.html)
+- [OpenWrt: Transmission](https://openwrt.org/docs/guide-user/services/downloading_and_filesharing/transmission)
+- [arduino-esp32#12480: S3 cache line size and octal PSRAM](https://github.com/espressif/arduino-esp32/issues/12480)

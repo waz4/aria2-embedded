@@ -61,6 +61,9 @@ void setup() {
   delay(1500);
 
   WiFi.mode(WIFI_STA);
+  // Modem sleep (Arduino's default) lets the radio doze between beacons, which
+  // delays packets; ESPTorrent turns it off too. Not measured on its own.
+  WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.printf("joining %s", WIFI_SSID);
   while (WiFi.status() != WL_CONNECTED) {
