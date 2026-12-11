@@ -10,7 +10,8 @@ with their reasoning, so they can be checked. P1, the profile of a 15-minute
 run on the board, C1 (aria2 on core 1) and C3 (hardware SHA-1) are the
 exceptions: [Measured](#measured-where-the-time-goes-p1-2026-12-11) has P1,
 [C1 measured](#measured-aria2-on-core-1-c1-2026-12-11) has C1,
-[C3 measured](#measured-sha-1-on-the-accelerator-c3-2026-12-11) has C3, and the
+[C3 measured](#measured-sha-1-on-the-accelerator-c3-2026-12-11) has C3,
+[N3 measured](#measured-16-peers-n3-2026-12-11) has N3 (16 peers), and the
 [top 10](#top-10) is ranked on them.
 
 **Updated after PR #1 was merged (2026-12-10).** It found and fixed the
@@ -152,6 +153,36 @@ without. (Three earlier attempts were lost to the serial freeze above.)
 - **CPU per KB** is the better yardstick for CPU ideas: the swarm moves the
   speed by ±50% within a run, but not aria2's cost per KB.
 
+## Measured: 16 peers (N3, 2026-12-11)
+
+Two runs, same day, aria2 on core 1, `-DA2E_PROFILE -DA2E_UDP_LOG=4950`:
+`-DA2E_MAX_PEERS=16` first, then the default 8. The 16-peer run's UDP copy
+stopped after 4 minutes (the board kept running and the download finished);
+its numbers come from the same lines on USB serial, which didn't freeze.
+
+| | 8 peers | 16 peers |
+|---|---|---|
+| Peers, median | 6 | 12 |
+| Download, first 15 minutes | 580 KB/s | **750 KB/s** |
+| Download, last 5 of those | 865 KB/s | 869 KB/s |
+| Time to full speed | ~7 minutes (330 KB/s for 4 of them) | ~3 minutes |
+| aria2's CPU per 100 KB/s | 9.0% | 8.5% |
+| TCP connections, median (max), with a second torrent seeding | 13 (19) | 25 (29 of 32) |
+| Lowest internal heap | 193 KB | 191 KB |
+
+- **More peers get to full speed sooner, but not higher.** With 16, the run
+  didn't sit at ~330 KB/s waiting for fast peers, as 8-peer runs did twice
+  today; the whole 750 MB finished in 17 minutes. Once there, both level off
+  at ~870 KB/s.
+- **Every run today levels off at 870–950 KB/s**, whatever changed: core,
+  SHA-1, peers. The aria2 task isn't the limit at that point (core 1 is ~24%
+  idle, unread data is low in the 16-peer run: 2 KB median). The limit is
+  likely the Wi-Fi link (the board joins through a Vodafone extender) or the
+  swarm. [P2](#p2-measure-the-wi-fi-ceiling) would tell.
+- **Sockets are the cost.** 16 peers on two torrents used up to 29 of lwIP's
+  32 TCP connections. A third active torrent would run out, so 16 isn't the
+  library's default; `examples/serial` keeps 8 for now.
+
 ## Where the time goes now (estimates, before P1)
 
 Speed was 440–507 KB/s on two different Wi-Fi networks, in ESPTorrent and in
@@ -224,6 +255,21 @@ Debian's netinst and its file, adds the magnet again, and logs every poll.
   waits on board".
 - **Measure:** one 15-minute run of the current fast build, with the numbers.
 
+### P2. Measure the Wi-Fi ceiling
+
+*Added 2026-12-11*, after every run that day levelled off at 870–950 KB/s.
+
+- **What:** how fast the board can receive over TCP with no BitTorrent in the
+  way: a sink on the board (a build flag in `examples/serial` that accepts a
+  TCP connection and discards what it reads), fed from a computer on the same
+  network (`iperf`-style), with aria2 idle. Then once more during a download.
+- **Gain:** none by itself. If the link tops out near 900 KB/s, the download is
+  at the ceiling and the ideas left are about getting there sooner (N3) and
+  staying there; if it does several MB/s, the swarm or aria2 is the limit.
+- **Effort:** S. **Risk:** none (behind a flag).
+- **Measure:** KB/s over 30 s, three times, next to the board and where it
+  usually sits; RSSI with each.
+
 ## N. Network: lwIP and Wi-Fi
 
 These need the `*_fast` environments (ESP-IDF built from source), and changes go
@@ -278,6 +324,10 @@ Left to check: a morning run on a quiet network, to see that the fix keeps the
   settled around 24 peers for full speed with a 2 MB cache.
 - **Measure:** the benchmark with 8, 16, 24: speed, peer count, internal heap
   minimum, stalls.
+- *Measured 2026-12-11 (16 against 8):* 12 peers instead of 6; full speed
+  after ~3 minutes instead of ~7, so 750 KB/s against 580 over 15 minutes; the
+  same ~870 KB/s once there. Up to 29 of 32 TCP connections with a second
+  torrent seeding ([N3 measured](#measured-16-peers-n3-2026-12-11)).
 
 ### N4. Know what `bt-request-peer-speed-limit` does
 
@@ -674,16 +724,16 @@ before the next.
 
 | # | Idea | Gain | Effort | Risk |
 |---|---|---|---|---|
-| 1 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | which peers there are moves the speed most (330 → 900 KB/s within one run); core 1 is ~28% idle at 900 KB/s | S | medium |
-| 2 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most, but now on aria2's own core, which is the limit | S | low |
-| 3 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
-| 4 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
-| 5 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
-| 6 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | after C1 core 0 is 43% idle: matters again only past ~1 MB/s | S | medium |
-| 7 | [C4](#c4-esp-idf-compiled-for-speed-config_compiler_optimization_perf) ESP-IDF at `-O2` | the same, for core 0's network work | S | low |
-| 8 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back, for N5 | S | low |
-| 9 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
-| 10 | [N7](#n7-64-kb-tcp-window-for-far-peers-only) 64 KB TCP window, for far peers | far peers' speed | S | medium |
+| 1 | [P2](#p2-measure-the-wi-fi-ceiling) Measure the Wi-Fi ceiling | none by itself: says whether ~900 KB/s is the link | S | none |
+| 2 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) 12–16 peers, within the socket budget | measured: full speed in ~3 min instead of ~7; +29% over 15 min | S | medium |
+| 3 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most | S | low |
+| 4 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
+| 5 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 6 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
+| 7 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
+| 8 | [N7](#n7-64-kb-tcp-window-for-far-peers-only) 64 KB TCP window, for far peers | far peers' speed | S | medium |
+| 9 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | core 0 is ~43% idle: matters only if P2 shows the board, not the link, is slow | S | medium |
+| 10 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back | S | low |
 
 *After P1 (2026-12-11):* P1 is done, so it left the list. Measured, and in
 the defaults: N2 (25 connections used), S2 and B1, though S2 and B1 haven't
@@ -699,7 +749,12 @@ up. U3 joined at 10.
 the list. More peers (N3 + N4) is first: the peers a run gets move its speed
 more than anything measured so far. N7 joined at 10.
 
-Next in line: S4 (writer task, the largest change).
+*After N3 (2026-12-11):* 16 peers reach full speed sooner but not higher, and
+every run levels off at 870–950 KB/s, so P2 (is that the link?) is first. N3
+stays, limited by sockets. C4 left the list with N5 below it: both speed up
+core 0, which has room.
+
+Next in line: C4 (ESP-IDF at `-O2`), S4 (writer task, the largest change).
 For ESPTorrent once it uses the new library: C6 (screen on core 0, aria2
 alone on core 1).
 

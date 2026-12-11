@@ -29,6 +29,7 @@ using namespace a2e;
 static WiFiUDP udp;
 static IPAddress udp_peer;
 static uint16_t udp_port = 0;
+static uint32_t udp_failed = 0;  // sends that failed, reported on serial
 class Tee : public Print {
   std::string line_;
 public:
@@ -39,7 +40,7 @@ public:
       if (udp_port) {
         udp.beginPacket(udp_peer, udp_port);
         udp.write((const uint8_t *)line_.data(), line_.size());
-        udp.endPacket();
+        if (!udp.endPacket()) ++udp_failed;
       }
       line_.clear();
     }
@@ -199,6 +200,13 @@ void loop() {
   if (!engine::stopped() && millis() - last > 5000) {  // after q, nothing changes any more
     last = millis();
     print_snapshot();
+#ifdef A2E_UDP_LOG
+    static uint32_t reported = 0;
+    if (udp_failed != reported) {
+      reported = udp_failed;
+      Serial.printf("[udp] %u sends failed\n", (unsigned)udp_failed);
+    }
+#endif
   }
   delay(20);
 }

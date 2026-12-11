@@ -29,21 +29,26 @@ buf = b""
 # into the log, marked "S", to see whether it froze.
 UDP_PORT = 4950
 u = None; board = None; ubuf = b""
+last_udp = 0.0; last_ping = 0.0
 def lines(until):
-    global buf, ubuf
+    # Serial lines count only while UDP has been quiet for 12 s; a ping every
+    # 10 s keeps the board sending to this script.
+    global buf, ubuf, last_udp, last_ping
     while time.time() < until:
+        if u is not None and time.time() - last_ping > 10:
+            send(""); last_ping = time.time()
         if u is None:
             buf += s.read(4096)
         else:
             try: buf += s.read(s.in_waiting or 0) if s.in_waiting else b""
             except Exception: pass
-            try: ubuf += u.recv(2048)
+            try: ubuf += u.recv(2048); last_udp = time.time()
             except socket.timeout: pass
         while b"\n" in buf:
             l, buf = buf.split(b"\n", 1)
             t = l.decode("utf-8", "replace").rstrip("\r")
             log.write(f"{time.time():.0f} {'S ' if u else ''}{t}\n"); log.flush()
-            if u is None: yield t
+            if u is None or time.time() - last_udp > 12: yield t
         while b"\n" in ubuf:
             l, ubuf = ubuf.split(b"\n", 1)
             t = l.decode("utf-8", "replace").rstrip("\r")
