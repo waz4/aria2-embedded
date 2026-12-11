@@ -13,7 +13,8 @@ exceptions: [Measured](#measured-where-the-time-goes-p1-2026-12-11) has P1,
 [C3 measured](#measured-sha-1-on-the-accelerator-c3-2026-12-11) has C3,
 [N3 measured](#measured-16-peers-n3-2026-12-11) has N3 (16 peers),
 [P2 measured](#measured-the-wi-fi-ceiling-p2-2026-12-11) has the Wi-Fi
-ceiling, and the [top 10](#top-10) is ranked on them.
+ceiling, [N7 measured](#measured-64-kb-tcp-window-n7-2026-12-11) has the 64 KB
+window, and the [top 10](#top-10) is ranked on them.
 
 **Updated after PR #1 was merged (2026-12-10).** It found and fixed the
 connection stalls with `CONFIG_LWIP_L2_TO_L3_COPY=y`, measured on the board.
@@ -209,6 +210,38 @@ crossed the air at least twice. RSSI at the board: −66 to −70 dBm.
   near 1.8 MB/s. N5 and C4 matter from there, not before.
 - This run's download got ~600 KB/s from the same Debian swarm that gave
   870–950 earlier: another sign the peers, not the board, set the speed.
+
+## Measured: 64 KB TCP window (N7, 2026-12-11)
+
+Four 15-minute runs, alternating so the swarm's drift hits both sides: 64,
+32, 64, 32. Both builds are `examples/serial` with aria2 on core 1, 8 peers,
+`-DA2E_PROFILE -DA2E_UDP_LOG=4950`; the 64 KB one is the
+`waveshare_amoled_18_fast_wnd64` environment (`idf/sdkconfig.wnd64`: window
+65535, receive mailbox 64). No run broke (180 samples each).
+
+| | 64 KB, run 1 | 32 KB, run 1 | 64 KB, run 2 | 32 KB, run 2 |
+|---|---|---|---|---|
+| Download, 15 minutes | **901 KB/s** | 726 KB/s | **666 KB/s** | 594 KB/s |
+| Download, last 5 of those | **923 KB/s** | 791 KB/s | **928 KB/s** | 639 KB/s |
+| Download, median over 200 KB/s | **924 KB/s** | 763 KB/s | **908 KB/s** | 628 KB/s |
+| aria2's CPU per 100 KB/s | **8.1%** | 9.6% | **8.2%** | 9.9% |
+| Core 0 idle, median | 41% | 47% | 42% | 57% |
+| Unread data, highest | 233 KB | 111 KB | 271 KB | 104 KB |
+| Out-of-order pbufs, highest | 8 | 4 | 8 | 16 |
+| Lowest internal heap | 187 KB | 190 KB | 187 KB | 189 KB |
+| Peers, median | 6 | 6 | 6 | 6 |
+
+- **64 KB won both pairs**: +21% and +45% at full speed, with the same number
+  of peers. Both 64 KB runs levelled off at ~925 KB/s; the 32 KB runs at 790
+  and 640. The 32 KB runs today sat below the 870 KB/s of the N3 runs, so
+  part of the gap is the swarm, but it went the same way twice.
+- **Less CPU per KB**: ~15% less of aria2's time per byte. Fuller windows
+  mean fewer, larger reads.
+- **It costs little**: 2–3 KB less internal heap at the lowest, and up to
+  ~270 KB of data waiting in lwIP (in PSRAM) at peaks, against ~110 KB.
+  Out-of-order segments stayed far from PR #1's stall level of 32.
+- So N7 is worth making the default in the fast builds; that is one line in
+  `idf/sdkconfig.fast` and a full ESP-IDF rebuild (~9 minutes).
 
 ## Where the time goes now (estimates, before P1)
 
@@ -415,6 +448,9 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
   peer could hold in Wi-Fi buffers. Now it doubles the PSRAM it can hold in
   lwIP pbufs. Do it after N3, if P1 shows far peers.
 - **Measure:** the benchmark, and the out-of-order pbuf count PR #1 logged.
+- *Measured (2026-12-11):* faster in both of two pairs, +21% and +45% at full
+  speed (~925 KB/s against 790 and 640), 15% less CPU per KB, 2–3 KB less
+  internal heap ([N7 measured](#measured-64-kb-tcp-window-n7-2026-12-11)).
 
 ### N8. Wi-Fi modem sleep off
 
@@ -758,12 +794,12 @@ before the next.
 | # | Idea | Gain | Effort | Risk |
 |---|---|---|---|---|
 | 1 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) 12–16 peers, within the socket budget | measured: full speed in ~3 min instead of ~7; +29% over 15 min. The swarm is the limit (P2) | S | medium |
-| 2 | [N7](#n7-64-kb-tcp-window-for-far-peers-only) 64 KB TCP window | far peers: 32 KB caps a 150 ms peer at ~220 KB/s | S | medium |
-| 3 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
-| 4 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
-| 5 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
-| 6 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
-| 7 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most; aria2 isn't the limit now | S | low |
+| 2 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
+| 3 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
+| 4 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 5 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
+| 6 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most; aria2 isn't the limit now | S | low |
+| 7 | [S4](#s4-writes-off-the-aria2-task) Writes off the aria2 task | the largest change | M | medium |
 | 8 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | core 0 fills near ~1.8 MB/s (P2); matters past that | S | medium |
 | 9 | [C4](#c4-esp-idf-compiled-for-speed-config_compiler_optimization_perf) ESP-IDF at `-O2` | the same | S | low |
 | 10 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back | S | low |
@@ -791,14 +827,18 @@ core 0, which has room.
 so the swarm sets the speed. Ideas about peers (N3, N7, U3) are first; CPU
 ideas wait until downloads pass ~1.5 MB/s. C4 is back at 9.
 
-Next in line: S4 (writer task, the largest change).
+*After N7 (2026-12-11):* the 64 KB window won both pairs (+21%, +45%), so it
+left the list; it should become the default in `sdkconfig.fast`. S4 joined at
+7.
+
+Next in line: B2 (join Wi-Fi faster).
 For ESPTorrent once it uses the new library: C6 (screen on core 0, aria2
 alone on core 1).
 
 ## In the code
 
 Only the defaults, `A2E_PROFILE`, `A2E_TASK_CORE`, `A2_SHA1_MBEDTLS`,
-`A2E_MAX_PEERS`, `A2E_UDP_LOG` and `A2E_TCP_SINK` have run on the board (2026-12-11); the other flags are built but
+`A2E_MAX_PEERS`, `A2E_UDP_LOG`, `A2E_TCP_SINK` and the `wnd64` environment have run on the board (2026-12-11); the other flags are built but
 not run. `pio run -e waveshare_amoled_18_fast`
 builds in `examples/serial` with all the flags below on at once. Settings that
 could change behaviour are off unless a build flag turns them on, so each idea
@@ -822,6 +862,7 @@ PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_UDP_LOG=4950 -DA2E_MAX_PEERS=16" pio
 | N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | no: the USB serial output stopped in both runs | `-DA2E_WIFI_NO_SLEEP` |
 | (bench) | `examples/serial/src/main.cpp`: status by UDP, commands from it; `tools/bench_serial.py` | no | `-DA2E_UDP_LOG=4950` |
 | P2 | `examples/serial/src/main.cpp`: a TCP sink; `tools/wifi_sink_send.py` sends to it | no | `-DA2E_TCP_SINK=5001`, then `wifi_sink_send.py BOARD_IP` |
+| N7 | `idf/sdkconfig.wnd64`, added on top of `sdkconfig.fast` by `CMakeLists.txt` (`A2E_SDKCONFIG_EXTRA`) | no: measured faster, not yet the default | `pio run -e waveshare_amoled_18_fast_wnd64` |
 
 The two lines `A2E_PROFILE` prints:
 
