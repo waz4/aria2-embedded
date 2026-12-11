@@ -14,7 +14,42 @@
 #include "a2e/sdcard.h"
 #include "secrets.h"
 
+#ifdef A2E_UDP_LOG
+#include <WiFiUdp.h>
+#endif
+
 using namespace a2e;
+
+#ifdef A2E_UDP_LOG
+// Benchmarks: what loop() prints also goes by UDP to whoever last sent a packet
+// to port A2E_UDP_LOG, and lines received there are commands. The USB serial
+// output has stopped for good mid-download on some runs (docs/ideas-performance.md),
+// so a benchmark reads the board over Wi-Fi instead. Off by default: anyone on
+// the network could send commands, including removing a torrent and its files.
+static WiFiUDP udp;
+static IPAddress udp_peer;
+static uint16_t udp_port = 0;
+class Tee : public Print {
+  std::string line_;
+public:
+  size_t write(uint8_t c) override {
+    Serial.write(c);
+    line_ += (char)c;
+    if (c == '\n' || line_.size() >= 1024) {
+      if (udp_port) {
+        udp.beginPacket(udp_peer, udp_port);
+        udp.write((const uint8_t *)line_.data(), line_.size());
+        udp.endPacket();
+      }
+      line_.clear();
+    }
+    return 1;
+  }
+};
+static Tee out;
+#else
+static Print &out = Serial;
+#endif
 
 static const char *state_name(engine::State s) {
   switch (s) {
@@ -31,14 +66,14 @@ static const char *state_name(engine::State s) {
 static void print_snapshot() {
   engine::Snapshot s;
   engine::snapshot(s);
-  Serial.printf("-- down %d KB/s, up %d KB/s, %llu MB free, %u torrents\n", s.down >> 10, s.up >> 10,
+  out.printf("-- down %d KB/s, up %d KB/s, %llu MB free, %u torrents\n", s.down >> 10, s.up >> 10,
                 s.sd_free >> 20, (unsigned)s.list.size());
   for (const auto &t : s.list) {
     const int pct = t.total ? (int)(t.done * 100 / t.total) : 0;
-    Serial.printf("   %s %-11s %3d%%  %3d peers  %s", t.gid.c_str(), state_name(t.state), pct, t.peers, t.name.c_str());
+    out.printf("   %s %-11s %3d%%  %3d peers  %s", t.gid.c_str(), state_name(t.state), pct, t.peers, t.name.c_str());
     if (t.state == engine::State::Error)  // aria2's exit code: 9 is "disk full"
-      Serial.printf("  (error %d%s)", t.error, t.error == 9 ? ": disk full" : "");
-    Serial.println();
+      out.printf("  (error %d%s)", t.error, t.error == 9 ? ": disk full" : "");
+    out.println();
   }
 }
 
@@ -52,19 +87,22 @@ static void command(String line) {
   else if (line == "q") {
     engine::stop();
     while (!engine::stopped()) delay(50);
-    Serial.println("stopped: safe to power off");
+    out.println("stopped: safe to power off");
   }
 }
 
 void setup() {
   Serial.begin(115200);
+  // Never wait on USB serial: on some runs the host stops draining it mid-download
+  // (docs/ideas-performance.md), and each write then blocked for up to 2 s,
+  // stalling loop() and any task that logs. Output is dropped instead.
+  Serial.setTxTimeoutMs(0);
   delay(1500);
 
   WiFi.mode(WIFI_STA);
   // Modem sleep stays on (Arduino's default); -DA2E_WIFI_NO_SLEEP turns it off,
-  // as ESPTorrent has it. The USB serial output has stopped for good during
-  // downloads with sleep off (2 of 2 runs) and on (1 of 3), always with aria2
-  // on core 0, while the download carried on (docs/ideas-performance.md, N8).
+  // as ESPTorrent has it. With it off the USB serial output stopped in 2 of 2
+  // runs, but it also stopped with it on (docs/ideas-performance.md, N8).
 #ifdef A2E_WIFI_NO_SLEEP
   WiFi.setSleep(false);
 #endif
@@ -116,6 +154,10 @@ void setup() {
 #endif
   engine::begin(cfg);
   Serial.println("type a magnet link and Enter");
+#ifdef A2E_UDP_LOG
+  udp.begin(A2E_UDP_LOG);
+  Serial.printf("udp log on port %d\n", A2E_UDP_LOG);
+#endif
 }
 
 void loop() {
@@ -130,13 +172,28 @@ void loop() {
     }
   }
 
+#ifdef A2E_UDP_LOG
+  while (int len = udp.parsePacket()) {
+    udp_peer = udp.remoteIP();
+    udp_port = udp.remotePort();
+    std::string pkt(len, '\0');
+    udp.read((uint8_t *)&pkt[0], len);
+    size_t at = 0, nl;
+    while ((nl = pkt.find('\n', at)) != std::string::npos) {
+      if (nl > at) command(String(pkt.substr(at, nl - at).c_str()));
+      at = nl + 1;
+    }
+    if (at < pkt.size()) command(String(pkt.substr(at).c_str()));
+  }
+#endif
+
   engine::Note n;
   while (engine::poll(n)) {
-    if (n.event == engine::Event::Finished) Serial.printf("finished: %s\n", n.gid.c_str());
-    if (n.event == engine::Event::AddFailed) Serial.println("could not add that");
+    if (n.event == engine::Event::Finished) out.printf("finished: %s\n", n.gid.c_str());
+    if (n.event == engine::Event::AddFailed) out.println("could not add that");
   }
   std::string prof;
-  if (engine::profile(prof)) Serial.print(prof.c_str());  // built with A2E_PROFILE
+  if (engine::profile(prof)) out.print(prof.c_str());  // built with A2E_PROFILE
 
   static uint32_t last = 0;
   if (!engine::stopped() && millis() - last > 5000) {  // after q, nothing changes any more
