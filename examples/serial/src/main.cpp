@@ -17,6 +17,9 @@
 #ifdef A2E_UDP_LOG
 #include <WiFiUdp.h>
 #endif
+#ifdef A2E_TCP_SINK
+#include <lwip/sockets.h>
+#endif
 
 using namespace a2e;
 
@@ -50,6 +53,33 @@ public:
 static Tee out;
 #else
 static Print &out = Serial;
+#endif
+
+#ifdef A2E_TCP_SINK
+// Measures the Wi-Fi ceiling (docs/ideas-performance.md, P2): accepts TCP
+// connections on port A2E_TCP_SINK, one at a time, and throws away what it
+// reads, so a computer can send as fast as the link goes (tools/wifi_sink_send.py).
+// loop() reports the rate with each status line. Off by default.
+static volatile uint32_t sink_bytes = 0;
+static void sink_task(void *) {
+  const int ls = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in a = {};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(A2E_TCP_SINK);
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (ls < 0 || bind(ls, (sockaddr *)&a, sizeof a) || listen(ls, 1)) {
+    Serial.println("[sink] could not listen");
+    vTaskDelete(nullptr);
+  }
+  static uint8_t buf[4096];
+  for (;;) {
+    const int c = accept(ls, nullptr, nullptr);
+    if (c < 0) continue;
+    int n;
+    while ((n = recv(c, buf, sizeof buf, 0)) > 0) sink_bytes += n;
+    close(c);
+  }
+}
 #endif
 
 static const char *state_name(engine::State s) {
@@ -155,6 +185,10 @@ void setup() {
 #endif
   engine::begin(cfg);
   Serial.println("type a magnet link and Enter");
+#ifdef A2E_TCP_SINK
+  xTaskCreatePinnedToCore(sink_task, "sink", 4096, nullptr, 2, nullptr, 1);
+  Serial.printf("tcp sink on port %d\n", A2E_TCP_SINK);
+#endif
 #ifdef A2E_UDP_LOG
   udp.begin(A2E_UDP_LOG);
   Serial.printf("udp log on port %d\n", A2E_UDP_LOG);
@@ -198,6 +232,15 @@ void loop() {
 
   static uint32_t last = 0;
   if (!engine::stopped() && millis() - last > 5000) {  // after q, nothing changes any more
+#ifdef A2E_TCP_SINK
+    static uint32_t sink_last = 0, sink_ms = 0;
+    const uint32_t b = sink_bytes, ms = millis();
+    if (b != sink_last)
+      out.printf("[sink] %u KB/s, RSSI %d dBm\n", (unsigned)((uint64_t)(b - sink_last) * 1000 / (ms - sink_ms) >> 10),
+                 (int)WiFi.RSSI());
+    sink_last = b;
+    sink_ms = ms;
+#endif
     last = millis();
     print_snapshot();
 #ifdef A2E_UDP_LOG

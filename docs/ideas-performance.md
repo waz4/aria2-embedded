@@ -11,8 +11,9 @@ run on the board, C1 (aria2 on core 1) and C3 (hardware SHA-1) are the
 exceptions: [Measured](#measured-where-the-time-goes-p1-2026-12-11) has P1,
 [C1 measured](#measured-aria2-on-core-1-c1-2026-12-11) has C1,
 [C3 measured](#measured-sha-1-on-the-accelerator-c3-2026-12-11) has C3,
-[N3 measured](#measured-16-peers-n3-2026-12-11) has N3 (16 peers), and the
-[top 10](#top-10) is ranked on them.
+[N3 measured](#measured-16-peers-n3-2026-12-11) has N3 (16 peers),
+[P2 measured](#measured-the-wi-fi-ceiling-p2-2026-12-11) has the Wi-Fi
+ceiling, and the [top 10](#top-10) is ranked on them.
 
 **Updated after PR #1 was merged (2026-12-10).** It found and fixed the
 connection stalls with `CONFIG_LWIP_L2_TO_L3_COPY=y`, measured on the board.
@@ -178,10 +179,36 @@ its numbers come from the same lines on USB serial, which didn't freeze.
   SHA-1, peers. The aria2 task isn't the limit at that point (core 1 is ~24%
   idle, unread data is low in the 16-peer run: 2 KB median). The limit is
   likely the Wi-Fi link (the board joins through a Vodafone extender) or the
-  swarm. [P2](#p2-measure-the-wi-fi-ceiling) would tell.
+  swarm. [P2](#p2-measure-the-wi-fi-ceiling) would tell. *It did: not the
+  link* ([P2 measured](#measured-the-wi-fi-ceiling-p2-2026-12-11)).
 - **Sockets are the cost.** 16 peers on two torrents used up to 29 of lwIP's
   32 TCP connections. A third active torrent would run out, so 16 isn't the
   library's default; `examples/serial` keeps 8 for now.
+
+## Measured: the Wi-Fi ceiling (P2, 2026-12-11)
+
+`examples/serial` built with `-DA2E_TCP_SINK=5001` (and the UDP log,
+profiling, aria2 on core 1); `tools/wifi_sink_send.py` on the Mac sent for 30
+s at a time. The Mac is on Wi-Fi too, through the same network, so each byte
+crossed the air at least twice. RSSI at the board: −66 to −70 dBm.
+
+| | From the Mac (one TCP connection) | BitTorrent at the same time | Idle, core 0 / core 1 |
+|---|---|---|---|
+| Torrents paused, 3 runs | 1249, 1264, 1292 KB/s | – | ~45% / ~73% |
+| During a download, 2 runs | 1009, 920 KB/s | ~600 → ~500 KB/s | ~20% / ~28% |
+
+- **The link isn't what stops downloads at ~900 KB/s.** During the download
+  the board took ~1.5 MB/s in all, and core 0 still had ~20% to spare.
+- **One connection tops out near 1.3 MB/s** with lwIP's 32 KB receive window:
+  32 KB per round trip at ~25 ms is ~1.3 MB/s. The window, not the link, set
+  the paused figure, so the link does more.
+- **So the swarm sets the speed**: how many peers, how fast each one sends,
+  and how far away they are. A peer 150 ms away can't send more than ~220 KB/s
+  into a 32 KB window. That puts N3 (more peers) and N7 (a 64 KB window) first.
+- Wi-Fi and lwIP took ~80% of core 0 at ~1.5 MB/s, so core 0 fills somewhere
+  near 1.8 MB/s. N5 and C4 matter from there, not before.
+- This run's download got ~600 KB/s from the same Debian swarm that gave
+  870–950 earlier: another sign the peers, not the board, set the speed.
 
 ## Where the time goes now (estimates, before P1)
 
@@ -269,6 +296,9 @@ Debian's netinst and its file, adds the magnet again, and logs every poll.
 - **Effort:** S. **Risk:** none (behind a flag).
 - **Measure:** KB/s over 30 s, three times, next to the board and where it
   usually sits; RSSI with each.
+- *Measured 2026-12-11:* ~1.27 MB/s on one connection with torrents paused
+  (the 32 KB window's limit), ~1.5 MB/s in all during a download. Not the link
+  ([P2 measured](#measured-the-wi-fi-ceiling-p2-2026-12-11)).
 
 ## N. Network: lwIP and Wi-Fi
 
@@ -377,7 +407,10 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
 
 - **What:** 32 KB lets a peer send ~650 KB/s at 50 ms round trip, ~220 KB/s at
   150 ms. lwIP takes up to 65535 without window scaling.
-- **Gain:** only for peers far away; nothing for close ones. Small.
+- **Gain:** only for peers far away; nothing for close ones. *After P2:* the
+  swarm, not the board or the link, sets the speed now, so far peers may be
+  where speed is left. One connection from 25 ms away already hits the 32 KB
+  window's ~1.3 MB/s.
 - **Effort:** S. **Risk:** low to medium. Before PR #1 this doubled what each
   peer could hold in Wi-Fi buffers. Now it doubles the PSRAM it can hold in
   lwIP pbufs. Do it after N3, if P1 shows far peers.
@@ -724,15 +757,15 @@ before the next.
 
 | # | Idea | Gain | Effort | Risk |
 |---|---|---|---|---|
-| 1 | [P2](#p2-measure-the-wi-fi-ceiling) Measure the Wi-Fi ceiling | none by itself: says whether ~900 KB/s is the link | S | none |
-| 2 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) 12–16 peers, within the socket budget | measured: full speed in ~3 min instead of ~7; +29% over 15 min | S | medium |
-| 3 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most | S | low |
+| 1 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) 12–16 peers, within the socket budget | measured: full speed in ~3 min instead of ~7; +29% over 15 min. The swarm is the limit (P2) | S | medium |
+| 2 | [N7](#n7-64-kb-tcp-window-for-far-peers-only) 64 KB TCP window | far peers: 32 KB caps a 150 ms peer at ~220 KB/s | S | medium |
+| 3 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
 | 4 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
 | 5 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
 | 6 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
-| 7 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
-| 8 | [N7](#n7-64-kb-tcp-window-for-far-peers-only) 64 KB TCP window, for far peers | far peers' speed | S | medium |
-| 9 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | core 0 is ~43% idle: matters only if P2 shows the board, not the link, is slow | S | medium |
+| 7 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most; aria2 isn't the limit now | S | low |
+| 8 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | core 0 fills near ~1.8 MB/s (P2); matters past that | S | medium |
+| 9 | [C4](#c4-esp-idf-compiled-for-speed-config_compiler_optimization_perf) ESP-IDF at `-O2` | the same | S | low |
 | 10 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back | S | low |
 
 *After P1 (2026-12-11):* P1 is done, so it left the list. Measured, and in
@@ -754,14 +787,18 @@ every run levels off at 870–950 KB/s, so P2 (is that the link?) is first. N3
 stays, limited by sockets. C4 left the list with N5 below it: both speed up
 core 0, which has room.
 
-Next in line: C4 (ESP-IDF at `-O2`), S4 (writer task, the largest change).
+*After P2 (2026-12-11):* the link carries ~1.5 MB/s and the board keeps up,
+so the swarm sets the speed. Ideas about peers (N3, N7, U3) are first; CPU
+ideas wait until downloads pass ~1.5 MB/s. C4 is back at 9.
+
+Next in line: S4 (writer task, the largest change).
 For ESPTorrent once it uses the new library: C6 (screen on core 0, aria2
 alone on core 1).
 
 ## In the code
 
-Only the defaults, `A2E_PROFILE`, `A2E_TASK_CORE`, `A2_SHA1_MBEDTLS` and
-`A2E_UDP_LOG` have run on the board (2026-12-11); the other flags are built but
+Only the defaults, `A2E_PROFILE`, `A2E_TASK_CORE`, `A2_SHA1_MBEDTLS`,
+`A2E_MAX_PEERS`, `A2E_UDP_LOG` and `A2E_TCP_SINK` have run on the board (2026-12-11); the other flags are built but
 not run. `pio run -e waveshare_amoled_18_fast`
 builds in `examples/serial` with all the flags below on at once. Settings that
 could change behaviour are off unless a build flag turns them on, so each idea
@@ -784,6 +821,7 @@ PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_UDP_LOG=4950 -DA2E_MAX_PEERS=16" pio
 | S2 | `patches/0008`: 64 KB reads in integrity checks, on the heap | yes | seed a downloaded torrent again; time the check |
 | N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | no: the USB serial output stopped in both runs | `-DA2E_WIFI_NO_SLEEP` |
 | (bench) | `examples/serial/src/main.cpp`: status by UDP, commands from it; `tools/bench_serial.py` | no | `-DA2E_UDP_LOG=4950` |
+| P2 | `examples/serial/src/main.cpp`: a TCP sink; `tools/wifi_sink_send.py` sends to it | no | `-DA2E_TCP_SINK=5001`, then `wifi_sink_send.py BOARD_IP` |
 
 The two lines `A2E_PROFILE` prints:
 
