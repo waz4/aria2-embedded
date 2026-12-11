@@ -7,8 +7,10 @@ what others publish about ESP32 networking and small BitTorrent clients.
 
 **Mostly not measured yet.** The figures under "Expected gain" are estimates
 with their reasoning, so they can be checked. P1, the profile of a 15-minute
-run on the board, is the exception: [Measured](#measured-where-the-time-goes-p1-2026-12-11)
-has it, and the [top 10](#top-10) is ranked on it.
+run on the board, and C1, aria2 on core 1, are the exceptions:
+[Measured](#measured-where-the-time-goes-p1-2026-12-11) has P1,
+[C1 measured](#measured-aria2-on-core-1-c1-2026-12-11) has C1, and the
+[top 10](#top-10) is ranked on them.
 
 **Updated after PR #1 was merged (2026-12-10).** It found and fixed the
 connection stalls with `CONFIG_LWIP_L2_TO_L3_COPY=y`, measured on the board.
@@ -78,14 +80,44 @@ What it says:
 - No stall, and out-of-order queues stayed at 8 pbufs or fewer: PR #1's fix
   holds at this speed.
 
-**Wi-Fi modem sleep off (N8) stopped the USB serial output.** In two runs
-with `WiFi.setSleep(false)`, the board's USB serial went silent for good as
-the download got going: at 110 s, and at once. The board kept answering ping,
-and the first run's download finished while nothing was printed. Two runs
-with the same profiling and modem sleep on ran the full 15 minutes, as did
-every run on 2026-12-09, all with sleep on. So `examples/serial` keeps
-Arduino's default again, and `-DA2E_WIFI_NO_SLEEP` turns sleep off. The cause
+**The USB serial output sometimes stops for good during a download.** The
+board keeps answering ping and the download carries on; only the serial log
+goes silent. On 2026-12-11 it happened in both runs with modem sleep off
+(`WiFi.setSleep(false)`, at 110 s and at once), and later in one of three runs
+with sleep on (30 s into the download). All three had aria2 on core 0. Runs
+that finished: two with sleep on and aria2 on core 0, one with aria2 on core 1,
+and every run on 2026-12-09 (sleep on). So modem sleep off isn't the cause on
+its own, though it may make it likelier. `examples/serial` keeps Arduino's
+default (sleep on), and `-DA2E_WIFI_NO_SLEEP` turns sleep off. The cause
 inside the USB driver (Arduino's HWCDC) isn't known.
+
+## Measured: aria2 on core 1 (C1, 2026-12-11)
+
+Two 15-minute runs of the same benchmark on the same day, same network and
+swarm (Debian's netinst, ~6 peers), both with `-DA2E_PROFILE`: aria2 on core 1
+(`-DA2E_TASK_CORE=1`) first, then on core 0. A core 0 run between them was
+lost to the serial freeze above.
+
+| Median over the run | aria2 on core 0 | aria2 on core 1 |
+|---|---|---|
+| Download, 15-minute mean | 616 KB/s | **754 KB/s** (+22%) |
+| Download, last 5 minutes | 705 KB/s | **833 KB/s** (+18%) |
+| aria2 task | 47% of core 0 | 74% of core 1 |
+| Wi-Fi task / lwIP | 23% / 15% | 33% / 22% |
+| Idle, core 0 / core 1 | 12% / 99% | 43% / 24% |
+| aria2's time in `run()` | 99% | 97% |
+| Received but not yet read by aria2 | 50 KB (max 191) | 52 KB (max 141) |
+| Lowest internal heap | 194 KB | 194 KB |
+
+- **C1 works:** about +20%, so `examples/serial` now runs aria2 on core 1 by
+  default (`-DA2E_TASK_CORE=0` for the old behaviour). The library's default
+  stays core 0, because ESPTorrent's screen runs on core 1.
+- **aria2 is still the limit.** It's in `run()` nearly all the time and data
+  still waits for it, while core 0 has 43% to spare. C3 (hardware SHA-1) is
+  now first.
+- Wi-Fi and lwIP use more CPU in the core 1 run (55% against 38%), mostly
+  because they carry 22% more data.
+- One run each, in one swarm: the gain is clear but its size isn't exact.
 
 ## Where the time goes now (estimates, before P1)
 
@@ -264,10 +296,10 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
 ### N8. Wi-Fi modem sleep off
 
 *Measured 2026-12-11:* with modem sleep off, the USB serial output stopped
-for good in both runs; with it on, it never did (see [Measured](#measured-where-the-time-goes-p1-2026-12-11)).
-`examples/serial` is back on Arduino's default. `-DA2E_WIFI_NO_SLEEP` turns
-sleep off, for a run that doesn't need the serial log. Whether sleep off is
-faster hasn't been measured.
+for good in both runs. It later stopped once with sleep on too, so sleep off
+isn't the only cause (see [Measured](#measured-where-the-time-goes-p1-2026-12-11)).
+`examples/serial` stays on Arduino's default. `-DA2E_WIFI_NO_SLEEP` turns
+sleep off. Whether sleep off is faster hasn't been measured.
 
 - **What:** Arduino starts Wi-Fi with modem sleep (`WIFI_PS_MIN_MODEM`): the
   radio dozes between beacons, and packets for it wait at the access point.
@@ -294,6 +326,9 @@ faster hasn't been measured.
 - **Gain:** if P1 shows the aria2 task busy, 10–30%. If not, nothing.
   *P1:* core 0 is 87% busy (aria2 51%, Wi-Fi 21%, lwIP 13%), core 1 is 99%
   idle, and data waits for aria2. This is now the first thing to try.
+  *Measured 2026-12-11:* 754 KB/s on core 1 against 616 on core 0, same day
+  (+22%; [C1 measured](#measured-aria2-on-core-1-c1-2026-12-11)). Now the
+  default in `examples/serial`; the library's default stays 0.
 - **Effort:** S: `cfg.task_core = 1` in the firmware, or the default in `engine.h`.
 - **Risk:** low in `examples/serial`. In ESPTorrent the screen runs on core 1,
   so the UI would share it with aria2 (aria2 at priority 2 is above `loop()` at
@@ -567,35 +602,39 @@ before the next.
 
 | # | Idea | Gain | Effort | Risk |
 |---|---|---|---|---|
-| 1 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 (`-DA2E_TASK_CORE=1`) | P1: core 0 87% busy, core 1 idle, data waiting | S | low |
-| 2 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (`-DA2_SHA1_MBEDTLS`) | ~22% of a core at 626 KB/s, about half of aria2's time | S | low |
-| 3 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | once C1/C3 free the CPU: up to +25–50% on large swarms | S | medium |
-| 4 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | less of core 0 for Wi-Fi (21%) and lwIP (13%); 194 KB internal free | S | medium |
-| 5 | [C4](#c4-esp-idf-compiled-for-speed-config_compiler_optimization_perf) ESP-IDF at `-O2` | the same 34% of core 0, faster | S | low |
-| 6 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
-| 7 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
-| 8 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most | S | low |
-| 9 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
-| 10 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back, for N5 | S | low |
+| 1 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (`-DA2_SHA1_MBEDTLS`) | ~22% of a core at 626 KB/s, more at 754; aria2 is still the limit after C1 | S | low |
+| 2 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | once C3 frees the CPU: up to +25–50% on large swarms | S | medium |
+| 3 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most, but now on aria2's own core, which is the limit | S | low |
+| 4 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
+| 5 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 6 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
+| 7 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | after C1 core 0 is 43% idle: matters again only past ~1 MB/s | S | medium |
+| 8 | [C4](#c4-esp-idf-compiled-for-speed-config_compiler_optimization_perf) ESP-IDF at `-O2` | the same, for core 0's network work | S | low |
+| 9 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back, for N5 | S | low |
+| 10 | [U3](#u3-keep-some-upload-back) Keep some upload back | upload no longer crowds out download | S | low |
 
 *After P1 (2026-12-11):* P1 is done, so it left the list. Measured, and in
 the defaults: N2 (25 connections used), S2 and B1, though S2 and B1 haven't
 been timed on their own. CPU ideas moved to the top, because core 0 is
 nearly full and aria2 lags behind the network. C2 went down to 8.
 
-Next in line: U3 (upload limit), N7 (64 KB window), S4 (writer task, the
-largest change).
+*After C1 (2026-12-11):* C1 measured at +22% and is the default in
+`examples/serial`, so it left the list. With core 0 now 43% idle, N5 and C4
+(which speed up core 0) went down, and C2 (which frees aria2's own core) went
+up. U3 joined at 10.
+
+Next in line: N7 (64 KB window), S4 (writer task, the largest change).
 
 ## In the code
 
-Only the defaults and `A2E_PROFILE` have run on the board (P1, 2026-12-11);
-the other flags are built but not run. `pio run -e waveshare_amoled_18_fast`
+Only the defaults, `A2E_PROFILE` and `A2E_TASK_CORE` have run on the board
+(2026-12-11); the other flags are built but not run. `pio run -e waveshare_amoled_18_fast`
 builds in `examples/serial` with all the flags below on at once. Settings that
 could change behaviour are off unless a build flag turns them on, so each idea
 can be measured alone. In `examples/serial`, put the flags in front of the build:
 
 ```sh
-PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_TASK_CORE=1" pio run -e waveshare_amoled_18_fast -t upload -t monitor
+PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2_SHA1_MBEDTLS" pio run -e waveshare_amoled_18_fast -t upload -t monitor
 ```
 
 | Idea | Where | On by default? | To try it |
@@ -604,12 +643,12 @@ PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_TASK_CORE=1" pio run -e waveshare_am
 | N2 | `idf/sdkconfig.fast`: `CONFIG_LWIP_MAX_ACTIVE_TCP=32` | yes, `*_fast` builds | compare with the previous build |
 | B1 | `idf/sdkconfig.fast`: no `CONFIG_SPIRAM_MEMTEST` | yes, `*_fast` builds | time from reset to "aria2 up" |
 | C3 | `patches/0007`, under `A2_SHA1_MBEDTLS` | no | `-DA2_SHA1_MBEDTLS` |
-| C1 | `Config::task_core` (existed) | no (core 0) | `-DA2E_TASK_CORE=1` (example only) |
+| C1 | `Config::task_core` (existed); `examples/serial` sets 1 | in `examples/serial` only (library: core 0) | `-DA2E_TASK_CORE=0` to compare |
 | N3 | `Config::max_peers` (existed) | no (8) | `-DA2E_MAX_PEERS=16` (example only) |
 | N4 | `Config::peer_speed_limit`, passed to `bt-request-peer-speed-limit` | aria2's own 50 KB/s | `-DA2E_PEER_SPEED_LIMIT=20480` (example only) |
 | C2 | `Config::yield_ms` | no (a tick after every pass) | `-DA2E_YIELD_MS=50` (example only) |
 | S2 | `patches/0008`: 64 KB reads in integrity checks, on the heap | yes | seed a downloaded torrent again; time the check |
-| N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | no: it stopped the USB serial output | `-DA2E_WIFI_NO_SLEEP` |
+| N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | no: the USB serial output stopped in both runs | `-DA2E_WIFI_NO_SLEEP` |
 
 The two lines `A2E_PROFILE` prints:
 

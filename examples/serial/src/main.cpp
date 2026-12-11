@@ -61,10 +61,10 @@ void setup() {
   delay(1500);
 
   WiFi.mode(WIFI_STA);
-  // Modem sleep stays on (Arduino's default). With it off (-DA2E_WIFI_NO_SLEEP,
-  // as ESPTorrent has it), the USB serial output stopped for good once a
-  // download got going, in both runs on 2026-12-11, while the download itself
-  // carried on (docs/ideas-performance.md, N8). With it on: 593 KB/s.
+  // Modem sleep stays on (Arduino's default); -DA2E_WIFI_NO_SLEEP turns it off,
+  // as ESPTorrent has it. The USB serial output has stopped for good during
+  // downloads with sleep off (2 of 2 runs) and on (1 of 3), always with aria2
+  // on core 0, while the download carried on (docs/ideas-performance.md, N8).
 #ifdef A2E_WIFI_NO_SLEEP
   WiFi.setSleep(false);
 #endif
@@ -97,8 +97,13 @@ void setup() {
   // Knobs for measuring the ideas in docs/ideas-performance.md, one at a time:
   // PLATFORMIO_BUILD_FLAGS="-DA2E_TASK_CORE=1" pio run -e ... (also A2E_PROFILE,
   // A2_SHA1_MBEDTLS, which the libraries read themselves).
+  // C1: aria2 on core 1, beside loop() and away from Wi-Fi and lwIP on core 0:
+  // 754 KB/s against 616 on core 0, same day (docs/ideas-performance.md).
+  // The library's default stays 0: ESPTorrent's screen runs on core 1.
 #ifdef A2E_TASK_CORE
-  cfg.task_core = A2E_TASK_CORE;  // C1: 1 puts aria2 beside loop(), away from Wi-Fi and lwIP
+  cfg.task_core = A2E_TASK_CORE;
+#else
+  cfg.task_core = 1;
 #endif
 #ifdef A2E_MAX_PEERS
   cfg.max_peers = A2E_MAX_PEERS;  // N3
