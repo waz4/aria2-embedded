@@ -161,6 +161,10 @@ struct Note {
 };
 bool poll(Note &out);
 
+// Built with A2E_PROFILE: the latest "[prof]" lines (every 15 s), once each, to
+// print from loop(). Always false without the flag.
+bool profile(std::string &text);
+
 // Every source the list has (.torrent paths, magnet links), to mark files already added.
 bool added(const std::string &source);
 

@@ -61,9 +61,13 @@ void setup() {
   delay(1500);
 
   WiFi.mode(WIFI_STA);
-  // Modem sleep (Arduino's default) lets the radio doze between beacons, which
-  // delays packets; ESPTorrent turns it off too. Not measured on its own.
+  // Modem sleep stays on (Arduino's default). With it off (-DA2E_WIFI_NO_SLEEP,
+  // as ESPTorrent has it), the USB serial output stopped for good once a
+  // download got going, in both runs on 2026-12-11, while the download itself
+  // carried on (docs/ideas-performance.md, N8). With it on: 593 KB/s.
+#ifdef A2E_WIFI_NO_SLEEP
   WiFi.setSleep(false);
+#endif
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.printf("joining %s", WIFI_SSID);
   while (WiFi.status() != WL_CONNECTED) {
@@ -126,6 +130,8 @@ void loop() {
     if (n.event == engine::Event::Finished) Serial.printf("finished: %s\n", n.gid.c_str());
     if (n.event == engine::Event::AddFailed) Serial.println("could not add that");
   }
+  std::string prof;
+  if (engine::profile(prof)) Serial.print(prof.c_str());  // built with A2E_PROFILE
 
   static uint32_t last = 0;
   if (!engine::stopped() && millis() - last > 5000) {  // after q, nothing changes any more

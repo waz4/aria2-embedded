@@ -62,6 +62,12 @@ struct Tcp {
 static Tcp tcp;
 static SemaphoreHandle_t tcp_done;
 
+// The two lines, for engine::profile() to hand to the firmware. Not printed
+// here: Arduino's USB serial (HWCDC) stopped for good when this task and
+// loop() printed at the same moment from the two cores.
+static std::mutex out_lock;
+static std::string out;
+
 static void read_tcp(void *) {
   Tcp t;
   for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next) {
@@ -89,13 +95,15 @@ static void line() {
   const int64_t wall = now - t0_us;
   if (!tcp_done) tcp_done = xSemaphoreCreateBinary();
   const bool got_tcp = tcpip_callback(read_tcp, nullptr) == ERR_OK && xSemaphoreTake(tcp_done, pdMS_TO_TICKS(500));
-  A2E_LOG("[prof] %u passes, %u sleeps, in run() %d%% of the time | heap int %u KB free, low %u KB, psram %u KB | "
+  char head[320];
+  snprintf(head, sizeof head, "[prof] %u passes, %u sleeps, in run() %d%% of the time | heap int %u KB free, low %u KB, psram %u KB | "
           "tcp %d active, %d time-wait, unread %u KB, ooseq %d pbufs%s\n",
           (unsigned)passes, (unsigned)sleeps, wall > 0 ? (int)(run_us * 100 / wall) : 0,
           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10),
           (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) >> 10),
           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10), tcp.active, tcp.time_wait,
           (unsigned)(tcp.unread >> 10), tcp.ooseq, got_tcp ? "" : " (lwIP did not answer in 500 ms)");
+  std::string text = head;
 #if configUSE_TRACE_FACILITY && configGENERATE_RUN_TIME_STATS
   // CPU per task since the last line, in % of one core; tasks under 1% left out.
   const UBaseType_t n = uxTaskGetNumberOfTasks() + 4;
@@ -119,8 +127,13 @@ static void line() {
   }
   seen = std::move(next);
   seen_total = total;
-  A2E_LOG("%s\n", buf);
+  text += buf;
+  text += "\n";
 #endif
+  {
+    std::lock_guard<std::mutex> g(out_lock);
+    out = std::move(text);
+  }
   run_us = 0;
   passes = sleeps = 0;
   t0_us = now;
@@ -227,6 +240,19 @@ static void note(Event ev, const std::string &gid, const std::string &old_gid = 
                  bool magnet = false) {
   std::lock_guard<std::mutex> g(lock);
   notes.push_back({ev, gid, old_gid, phone, magnet});
+}
+
+bool profile(std::string &text) {
+#if defined(A2E_PROFILE) && defined(ESP_PLATFORM)
+  std::lock_guard<std::mutex> g(prof::out_lock);
+  if (prof::out.empty()) return false;
+  text = std::move(prof::out);
+  prof::out.clear();
+  return true;
+#else
+  (void)text;
+  return false;
+#endif
 }
 
 bool poll(Note &out) {

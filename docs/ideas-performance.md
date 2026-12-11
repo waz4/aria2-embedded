@@ -5,8 +5,10 @@ after the optimisation pass in [optimisations.md](optimisations.md) (226 → 454
 KB/s). They come from reading this library, aria2's sources, ESP-IDF 5.5 and
 what others publish about ESP32 networking and small BitTorrent clients.
 
-**None of these was measured.** The figures under "Expected gain" are estimates
-with their reasoning, so they can be checked.
+**Mostly not measured yet.** The figures under "Expected gain" are estimates
+with their reasoning, so they can be checked. P1, the profile of a 15-minute
+run on the board, is the exception: [Measured](#measured-where-the-time-goes-p1-2026-12-11)
+has it, and the [top 10](#top-10) is ranked on it.
 
 **Updated after PR #1 was merged (2026-12-10).** It found and fixed the
 connection stalls with `CONFIG_LWIP_L2_TO_L3_COPY=y`, measured on the board.
@@ -15,7 +17,7 @@ buffers) lost its reason and is dropped. PR #1's logging also showed lwIP's 16 T
 connections all in use in 30 of 146 samples, which moves N2 up. N3, N4 and N7
 are less risky now that queued segments no longer hold Wi-Fi buffers. Each
 change is marked *After PR #1* below. Code for ten of them is in place, most of it
-behind build flags ([In the code](#in-the-code)). None of it has run on the board.
+behind build flags ([In the code](#in-the-code)).
 
 Each idea has:
 
@@ -27,7 +29,65 @@ Each idea has:
 
 The [top 10](#top-10) is at the end.
 
-## Where the time goes now (estimates)
+## Measured: where the time goes (P1, 2026-12-11)
+
+One 15-minute run of the method below, with `-DA2E_PROFILE` and Wi-Fi modem
+sleep on. The build is `examples/serial`, `waveshare_amoled_18_fast`, with
+everything in [In the code](#in-the-code) at its default: 32 TCP connections,
+no PSRAM test, 64 KB check reads, aria2 on core 0. The network was
+`Vodafone-FB5FD1_EXT`, about 6 peers, with Cosmos Laundromat seeding alongside.
+
+**Speed: 593 KB/s over the whole run, 649 over the last 5 minutes** (median
+654, lowest 584, highest 688). That's above the 440–507 of 2026-12-09, but on a
+different network on a different day, so no single change gets the credit.
+
+Medians over the 55 samples once downloading (lowest–highest in brackets):
+
+| | Median | Range |
+|---|---|---|
+| aria2 task | **51%** of a core | 22–53 |
+| Wi-Fi task | 21% | 7–22 |
+| lwIP (`tiT`) | 13% | 4–14 |
+| Idle, core 0 | **13%** | 10–65 |
+| Idle, core 1 | **99%** | 99 |
+| Data received, not yet read by aria2 | 36 KB | 0–189 |
+| Out-of-order pbufs | 0 | 0–8 |
+| TCP connections (active + TIME_WAIT) | 13 + 3 | up to **25** together |
+| Internal heap free, lowest | 194 KB | |
+| aria2 passes a second (each with a 1 ms sleep) | 31 | 19–42 |
+
+What it says:
+
+- **Core 0 is nearly full, and core 1 does nothing.** aria2, Wi-Fi and lwIP
+  share core 0 and leave it 13% idle, while core 1 sits at 99% idle. Moving
+  aria2 to core 1 (C1) is now the most promising single change.
+- **The board is now a limit, not just the swarm.** aria2 usually has 36 KB,
+  and at times up to 189 KB, received but not yet read. PR #1's evening runs
+  had under 1 KB. So peers send faster than aria2 takes the data in, and the
+  CPU ideas (C1, C3, then N5 and C4) can pay off.
+- **SHA-1 is a large share of aria2's half core.** At 626 KB/s, software
+  SHA-1 at ~2.8 MB/s is ~22% of a core, which is close to half of what aria2
+  uses. C3 moves that to the hardware engine.
+- **C2 is small.** At 31 passes a second, the 1 ms sleeps cost ~3% of the
+  time at most.
+- **N2 is used.** Up to 25 TCP connections were open at once, active and
+  TIME_WAIT together, against the old limit of 16.
+- **Memory is not tight.** Internal heap never fell below 194 KB, so the 44 KB
+  N5 needs is affordable in `examples/serial`. ESPTorrent's screen leaves
+  less.
+- No stall, and out-of-order queues stayed at 8 pbufs or fewer: PR #1's fix
+  holds at this speed.
+
+**Wi-Fi modem sleep off (N8) stopped the USB serial output.** In two runs
+with `WiFi.setSleep(false)`, the board's USB serial went silent for good as
+the download got going: at 110 s, and at once. The board kept answering ping,
+and the first run's download finished while nothing was printed. Two runs
+with the same profiling and modem sleep on ran the full 15 minutes, as did
+every run on 2026-12-09, all with sleep on. So `examples/serial` keeps
+Arduino's default again, and `-DA2E_WIFI_NO_SLEEP` turns sleep off. The cause
+inside the USB driver (Arduino's HWCDC) isn't known.
+
+## Where the time goes now (estimates, before P1)
 
 Speed was 440–507 KB/s on two different Wi-Fi networks, in ESPTorrent and in
 `examples/serial`. A ceiling that stays put across networks suggests a limit on
@@ -203,13 +263,19 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
 
 ### N8. Wi-Fi modem sleep off
 
+*Measured 2026-12-11:* with modem sleep off, the USB serial output stopped
+for good in both runs; with it on, it never did (see [Measured](#measured-where-the-time-goes-p1-2026-12-11)).
+`examples/serial` is back on Arduino's default. `-DA2E_WIFI_NO_SLEEP` turns
+sleep off, for a run that doesn't need the serial log. Whether sleep off is
+faster hasn't been measured.
+
 - **What:** Arduino starts Wi-Fi with modem sleep (`WIFI_PS_MIN_MODEM`): the
   radio dozes between beacons, and packets for it wait at the access point.
   ESPTorrent already calls `WiFi.setSleep(false)`; `examples/serial` didn't.
 - **Gain:** mostly latency: the first seconds of each connection, DHT replies,
   tracker answers. Small for steady throughput: `examples/serial` with sleep on
   ran as fast as ESPTorrent with it off.
-- **Effort:** S. **Done** (`examples/serial/src/main.cpp`).
+- **Effort:** S. Opt-in: `-DA2E_WIFI_NO_SLEEP` (`examples/serial/src/main.cpp`).
 - **Risk:** more power (~100 mA with the radio always on). Not a concern on USB power.
 - **Evidence:** [ESP-IDF: Wi-Fi power save](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/wifi-driver/wifi-performance-and-power-save.html).
 - **Measure:** time from adding the magnet to the first 100 KB.
@@ -226,6 +292,8 @@ The earlier measurement (370 against 372 KB/s) stands, so this goes back to
   `examples/serial`. On core 1, aria2's parsing, hashing and disk writes run
   alongside the network stack instead of between its packets.
 - **Gain:** if P1 shows the aria2 task busy, 10–30%. If not, nothing.
+  *P1:* core 0 is 87% busy (aria2 51%, Wi-Fi 21%, lwIP 13%), core 1 is 99%
+  idle, and data waits for aria2. This is now the first thing to try.
 - **Effort:** S: `cfg.task_core = 1` in the firmware, or the default in `engine.h`.
 - **Risk:** low in `examples/serial`. In ESPTorrent the screen runs on core 1,
   so the UI would share it with aria2 (aria2 at priority 2 is above `loop()` at
@@ -499,27 +567,29 @@ before the next.
 
 | # | Idea | Gain | Effort | Risk |
 |---|---|---|---|---|
-| 1 | [P1](#p1-measure-before-tuning) Measure where the time goes | says which of the rest matter | S–M | none |
-| 2 | [N2](#n2-as-many-tcp-connections-as-sockets-config_lwip_max_active_tcp32) 32 TCP connections | more peers when they churn; the 16 were all used in PR #1's runs | S | low |
-| 3 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (in the code, opt-in) | ~15% of a core; checks much faster | S | low |
-| 4 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 | 10–30% if CPU-bound | S | low |
-| 5 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | up to +25–50% on large swarms | S | medium |
-| 6 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps in the engine loop | a few % | S | low |
-| 7 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
-| 8 | [S2](#s2-bigger-reads-when-checking-a-torrent) + [B1](#b1-skip-the-psram-test-in-fast-builds-config_spiram_memtestn) Faster checks, faster boot | check 2–3× faster; ~2 s off boot | S | low |
-| 9 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
-| 10 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | 5–10% if core 0 is busy | S | medium |
+| 1 | [C1](#c1-run-aria2-on-core-1) aria2 on core 1 (`-DA2E_TASK_CORE=1`) | P1: core 0 87% busy, core 1 idle, data waiting | S | low |
+| 2 | [C3](#c3-sha-1-on-the-s3s-accelerator) SHA-1 on the accelerator (`-DA2_SHA1_MBEDTLS`) | ~22% of a core at 626 KB/s, about half of aria2's time | S | low |
+| 3 | [N3](#n3-more-peers-per-torrent-bt-max-peers-8--1624) + [N4](#n4-know-what-bt-request-peer-speed-limit-does) More peers, and control over the extra ones | once C1/C3 free the CPU: up to +25–50% on large swarms | S | medium |
+| 4 | [N5](#n5-wi-fi-and-lwip-code-in-iram-config_esp_wifi_iram_opt-config_esp_wifi_rx_iram_opt-config_lwip_iram_optimization) Wi-Fi and lwIP in IRAM | less of core 0 for Wi-Fi (21%) and lwIP (13%); 194 KB internal free | S | medium |
+| 5 | [C4](#c4-esp-idf-compiled-for-speed-config_compiler_optimization_perf) ESP-IDF at `-O2` | the same 34% of core 0, faster | S | low |
+| 6 | [S1](#s1-fast-seek-on-fat32-cards) Fast seek on FAT32 cards | large on FAT32, none on exFAT | M | medium |
+| 7 | [U1](#u1-a-seeding-benchmark) + [U2](#u2-read-whole-pieces-when-seeding) A seeding benchmark, then whole-piece reads | upload, and the download it buys | S + M | medium |
+| 8 | [C2](#c2-fewer-sleeps-in-the-engine-loop) Fewer sleeps (`-DA2E_YIELD_MS=50`) | P1: ~3% at most | S | low |
+| 9 | [S6](#s6-a-4-mb-disk-cache) A 4 MB disk cache | fewer, larger card writes | S | low |
+| 10 | [M1](#m1-a-smaller-aria2-task-stack) A smaller aria2 task stack | 8 KB internal RAM back, for N5 | S | low |
 
-*After PR #1:* N1 is done, so it left the list, N2 moved up, and N5 came in at
-10. A run of the fast build with PR #1's fix should be the baseline for all of
-them: 450 KB/s hasn't been measured with the copy on yet.
+*After P1 (2026-12-11):* P1 is done, so it left the list. Measured, and in
+the defaults: N2 (25 connections used), S2 and B1, though S2 and B1 haven't
+been timed on their own. CPU ideas moved to the top, because core 0 is
+nearly full and aria2 lags behind the network. C2 went down to 8.
 
-Next in line: C4 (`-O2` for ESP-IDF), S6 (4 MB cache), U3 (upload
-limit), M1 (smaller stack), S4 (writer task, the largest change).
+Next in line: U3 (upload limit), N7 (64 KB window), S4 (writer task, the
+largest change).
 
 ## In the code
 
-None of this has run on the board yet. `pio run -e waveshare_amoled_18_fast`
+Only the defaults and `A2E_PROFILE` have run on the board (P1, 2026-12-11);
+the other flags are built but not run. `pio run -e waveshare_amoled_18_fast`
 builds in `examples/serial` with all the flags below on at once. Settings that
 could change behaviour are off unless a build flag turns them on, so each idea
 can be measured alone. In `examples/serial`, put the flags in front of the build:
@@ -530,7 +600,7 @@ PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_TASK_CORE=1" pio run -e waveshare_am
 
 | Idea | Where | On by default? | To try it |
 |---|---|---|---|
-| P1 | `engine.cpp`, under `A2E_PROFILE` | no | `-DA2E_PROFILE`: every 15 s, two `[prof]` lines (below) |
+| P1 | `engine.cpp`, under `A2E_PROFILE`; `engine::profile()` hands the lines to `loop()` | no | `-DA2E_PROFILE`: every 15 s, two `[prof]` lines (below) |
 | N2 | `idf/sdkconfig.fast`: `CONFIG_LWIP_MAX_ACTIVE_TCP=32` | yes, `*_fast` builds | compare with the previous build |
 | B1 | `idf/sdkconfig.fast`: no `CONFIG_SPIRAM_MEMTEST` | yes, `*_fast` builds | time from reset to "aria2 up" |
 | C3 | `patches/0007`, under `A2_SHA1_MBEDTLS` | no | `-DA2_SHA1_MBEDTLS` |
@@ -539,16 +609,18 @@ PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_TASK_CORE=1" pio run -e waveshare_am
 | N4 | `Config::peer_speed_limit`, passed to `bt-request-peer-speed-limit` | aria2's own 50 KB/s | `-DA2E_PEER_SPEED_LIMIT=20480` (example only) |
 | C2 | `Config::yield_ms` | no (a tick after every pass) | `-DA2E_YIELD_MS=50` (example only) |
 | S2 | `patches/0008`: 64 KB reads in integrity checks, on the heap | yes | seed a downloaded torrent again; time the check |
-| N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | yes | (as ESPTorrent) |
+| N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | no: it stopped the USB serial output | `-DA2E_WIFI_NO_SLEEP` |
 
 The two lines `A2E_PROFILE` prints:
 
 ```
-[prof] 9120 passes, 9120 sleeps, in run() 41% of the time | heap int 180 KB free, low 150 KB, psram 5100 KB | tcp 9 active, 2 time-wait, unread 3 KB, ooseq 0 pbufs
-[prof] cpu: aria2 38% IDLE0 40% IDLE1 97% wifi 9% tiT 11%
+[prof] 467 passes, 467 sleeps, in run() 96% of the time | heap int 213 KB free, low 194 KB, psram 5770 KB | tcp 13 active, 3 time-wait, unread 36 KB, ooseq 0 pbufs
+[prof] cpu: aria2 51% IDLE1 99% IDLE0 13% tiT 13% wifi 21%
 ```
 
-(The figures are made up, to show the format.) How to read them:
+(The medians from the 2026-12-11 run.) The engine doesn't print them: the
+firmware gets them from `engine::profile()` in `loop()`, like the snapshot.
+How to read them:
 
 - **`in run()`** is the share of wall time spent in aria2's loop. That includes
   `select()` waiting, so a high figure isn't the same as busy.
