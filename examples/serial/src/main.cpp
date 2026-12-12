@@ -58,6 +58,10 @@ static void command(String line) {
 
 void setup() {
   Serial.begin(115200);
+  // Never wait on USB serial: on some runs the host stopped draining it
+  // mid-download, and each write then blocked for up to 2 s, stalling loop()
+  // and any task that logs. Output is dropped instead.
+  Serial.setTxTimeoutMs(0);
   delay(1500);
 
   WiFi.mode(WIFI_STA);
@@ -71,6 +75,10 @@ void setup() {
   configTime(0, 0, "pool.ntp.org");
 
   engine::Config cfg;
+  // aria2 on core 1, away from Wi-Fi and lwIP on core 0: ~20% faster
+  // (docs/optimisations.md). loop() shares core 1 but does little here; a
+  // firmware with a screen on core 1 should run aria2 at priority 1.
+  cfg.task_core = 1;
 #ifdef RAM_DISK
   if (ramfs::begin("/sd", RAM_DISK)) {
     cfg.storage.root = "/sd";

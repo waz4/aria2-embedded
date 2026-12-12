@@ -6,6 +6,11 @@ card and Wi-Fi: twice its build before them. That covers changes in this
 library and in the firmware around it. This page lists both, along with what
 was tried and dropped, for whoever tunes it next.
 
+Since then, aria2 on core 1 and a 64 KB TCP window took `examples/serial` to
+about **900 KB/s** at full speed
+([measured](#measured-core-1-a-64-kb-window-32-connections-2026-12-11)); past
+that, the peers set the speed, not the board or the Wi-Fi.
+
 ## How it was measured
 
 - **Board:** ESPTorrent on a Waveshare ESP32-S3-Touch-AMOLED-1.8, with an
@@ -109,7 +114,42 @@ normally, so that was the board's state, not the build.)
 (`CONFIG_LWIP_MAX_ACTIVE_TCP=16`, below the 32 sockets) were in use in 30 of
 the 146 samples. aria2 opens 5 more connections every 10 s while a torrent runs
 under `bt-request-peer-speed-limit` (50 KB/s), so it adds connections in a stall.
-Raising the limit to 32 is a separate change, still to measure.
+Raising the limit to 32 is a separate change: done since, below.
+
+## Measured: core 1, a 64 KB window, 32 connections (2026-12-11)
+
+`examples/serial`, `waveshare_amoled_18_fast`, the same board and card, through
+a Wi-Fi extender, on Debian's netinst (about 6 peers). Each change was run
+against the build without it on the same day, 15 minutes a run, with the
+board read over UDP and FreeRTOS's per-task CPU time logged every 15 s. The
+swarm alone moves the speed by about ±50% within a run, so CPU changes were
+judged by aria2's CPU time per KB as well as by speed.
+
+| Change | Without | With |
+|---|---|---|
+| aria2 on core 1 (15-minute mean) | 616 KB/s | **754 KB/s** (+22%) |
+| aria2 on core 1 (last 5 minutes) | 705 KB/s | **833 KB/s** |
+| 64 KB TCP window, two pairs (full speed) | 763 and 628 KB/s | **924 and 908 KB/s** |
+| 64 KB TCP window: aria2's CPU per 100 KB/s | 9.6% and 9.9% | **8.1% and 8.2%** |
+
+- **Core 1:** with aria2 on core 0 beside Wi-Fi and lwIP, core 0 was 12% idle
+  and core 1 99% idle; on core 1, core 0 was 43% idle. `examples/serial` now
+  sets `task_core = 1`. The library's default stays core 0, because Arduino's
+  `loop()` runs on core 1 and aria2's priority 2 would hold it off: a firmware
+  that draws a screen in `loop()` should move aria2 to core 1 at priority 1.
+- **64 KB window:** faster in both pairs, with the same peers, and fewer,
+  larger reads cut aria2's CPU per KB by ~15%. It costs 2–3 KB of internal
+  heap at the lowest; up to ~270 KB of received data waited in lwIP (in PSRAM)
+  at peaks, against ~110 KB. Out-of-order queues stayed at 8 segments or fewer.
+- **32 TCP connections** (`CONFIG_LWIP_MAX_ACTIVE_TCP`): up to 25 were open at
+  once with one torrent downloading and one seeding, and 29 with 16 peers.
+- **The link isn't the limit.** A plain TCP stream from a computer reached
+  ~1.25 MB/s on its own and ~1.5 MB/s in all during a download, with core 0
+  still ~20% idle. Downloads level off near 900 KB/s because of the peers.
+- **USB serial:** in 5 of 11 runs the host stopped reading the board's USB
+  serial mid-run, and Arduino's `Serial` then blocked each write for up to
+  2 s. `examples/serial` now sets `Serial.setTxTimeoutMs(0)`, so output is
+  dropped instead of stalling `loop()`.
 
 ## In the library
 
@@ -147,6 +187,12 @@ These apply to every firmware that uses it.
 - **Existing checkouts:** the build fetches and patches aria2 again when
   `patches/` changes (`aria2/fetch.py`), so they get this patch on their next build.
 
+**Integrity checks read 64 KB at a time** (`aria2/patches/0008-*.patch`)
+- **Before:** 4 KB reads into a stack buffer, so checking a torrent already on
+  the card made sixteen times the FatFs and SD calls.
+- **Now:** reads of up to 64 KB (no more than the piece), on the heap.
+- **Not timed** on its own.
+
 ## In the firmware
 
 These are network settings that a library can't change. Arduino-ESP32 links
@@ -154,13 +200,15 @@ a prebuilt ESP-IDF, so they change only when ESP-IDF is compiled from source
 (`framework = arduino, espidf`). `examples/serial` has such environments
 (`*_fast`), with the settings in `idf/sdkconfig.fast`.
 
-**TCP receive window, 5.7 KB → 32 KB** (`CONFIG_LWIP_TCP_WND_DEFAULT`)
+**TCP receive window, 5.7 KB → 32 KB, then 64 KB** (`CONFIG_LWIP_TCP_WND_DEFAULT`)
 - **Why:** with Arduino's window, a peer can have at most four segments on
   their way to the board. At 50 ms round trip that caps a peer at 115 KB/s; at
   150 ms, 40 KB/s, however many requests aria2 keeps open.
 - **Result:** the largest single gain (274 → 372), and the only one that
   reaches full speed in the first minute.
-- **With it:** the lwIP queues sized for a 32 KB window, and lwIP and Wi-Fi
+- **Then 64 KB** (65535, lwIP's most without window scaling): faster again in
+  both of two pairs of runs (above).
+- **With it:** the lwIP queues sized for the window, and lwIP and Wi-Fi
   allowed to allocate in PSRAM.
 
 **Send buffer, 5.7 KB → 16 KB** (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`)
@@ -190,8 +238,16 @@ with `lru_purge_enable`)
   the prebuilt config has it in its deprecated section, so a source build
   would otherwise get ESP-IDF's default of 16.
 
+- **SHA-1 on the S3's accelerator** (through mbedtls): aria2 used as much
+  CPU per KB as with its own SHA-1 (8.1% against 7.9% per 100 KB/s).
+- **16 peers instead of 8** (`max_peers`): full speed in ~3 minutes instead of
+  ~7, but no higher, and two torrents used 29 of the 32 TCP connections. The
+  default stays 8.
+- **Wi-Fi modem sleep off:** no gain to show, and the USB serial output
+  stopped in both runs (it also stopped in some runs with it on).
+
 ## Still to try
 
-- **SHA-1:** the S3's hardware SHA could check pieces instead of aria2's own SHA-1.
 - **Engine loop:** drop the `vTaskDelay(1)` between `run()` passes in the engine task.
-- **Peer limit:** test a higher `max_peers` on a busier swarm, now that sockets allow it.
+- **Upload:** keep some upload back so it doesn't crowd out download, and a
+  seeding benchmark.

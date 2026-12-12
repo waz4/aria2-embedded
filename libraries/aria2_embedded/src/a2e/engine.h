@@ -85,6 +85,10 @@ struct Config {
   int listen_port = 6881;               // BitTorrent and DHT
   uint32_t task_stack = 24 * 1024;      // aria2's task; its peak is ~7 KB
   int task_priority = 2;
+  // Core 1 is ~20% faster: Wi-Fi and lwIP run on core 0 (docs/optimisations.md).
+  // It stays 0 here because Arduino's loop() runs on core 1 at priority 1, and
+  // aria2 at 2 would hold it off. Set 1, with task_priority 1 if loop() draws
+  // a screen.
   int task_core = 0;
 };
 
