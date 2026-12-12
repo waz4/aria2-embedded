@@ -6,6 +6,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -456,7 +457,22 @@ static void seed_again(Entry &e) {
   if (e.gid != old) note(Event::Moved, e.gid, old);
 }
 
+// A line for Config::on_event, if the firmware gave one.
+static void event(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void event(const char *fmt, ...) {
+  if (!conf.on_event) return;
+  char text[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(text, sizeof text, fmt, ap);
+  va_end(ap);
+  conf.on_event(text);
+}
+
 static void carry_out(Cmd &c) {
+  static const char *const KIND[] = {"magnet", "torrent", "pause",  "resume", "retry",   "stop-seeding", "remove", "select",
+                                     "skip",   "files",   "limits", "seeding", "running", "seed",         "seed-after"};
+  if (c.kind != Kind::Files) event("cmd %s %s", KIND[(int)c.kind], c.gid.c_str());
   Entry *e = c.gid.empty() ? nullptr : entry(c.gid);
   const aria2::A2Gid g = c.gid.empty() ? 0 : gid_of(c.gid);
   switch (c.kind) {
@@ -646,6 +662,7 @@ static void handle(const Ev &v) {
   const std::string hex = aria2::gidToHex(v.gid);
   Entry *e = entry(hex);
   A2E_LOG("[engine] event %d %s%s\n", (int)v.ev, hex.c_str(), e ? "" : " (not on the list)");
+  event("aria2 event %d %s", (int)v.ev, hex.c_str());
   if (!e) {
     // A download the list doesn't have: session.txt is saved every 30 s, so
     // after a power cut it can bring back a magnet whose torrent the list
@@ -826,6 +843,7 @@ static void publish() {
   if (changed) save_list();
   std::vector<std::string> src;
   for (auto &e : entries) src.push_back(e.source);
+  if (conf.on_snapshot) conf.on_snapshot(s);
   std::lock_guard<std::mutex> g(lock);
   s.seq = ++seq;
   shared = std::move(s);

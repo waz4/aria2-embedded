@@ -39,7 +39,7 @@ void loop() {
 
 | Library | What it is |
 |---|---|
-| [`libraries/aria2`](libraries/aria2) | libaria2, BitTorrent only. The port layer (`port/`) and six patches on a pinned upstream commit. The first build fetches and patches aria2 on its own. |
+| [`libraries/aria2`](libraries/aria2) | libaria2, BitTorrent only. The port layer (`port/`) and ten patches on a pinned upstream commit. The first build fetches and patches aria2 on its own. |
 | [`libraries/fatfs_exfat`](libraries/fatfs_exfat) | ESP-IDF v5.5.5's FatFs and SD card VFS, rebuilt with exFAT on. |
 | [`libraries/aria2_embedded`](libraries/aria2_embedded) | The engine: aria2 in its own FreeRTOS task, a torrent list that survives restarts, commands, a once-a-second snapshot, events. SD card and RAM-disk storage. Every C++ `new` goes to PSRAM. |
 

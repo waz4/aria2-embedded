@@ -90,6 +90,11 @@ struct Config {
   // aria2 at 2 would hold it off. Set 1, with task_priority 1 if loop() draws
   // a screen.
   int task_core = 0;
+  // Optional, called from aria2's task: on_event with a line for each command
+  // and aria2 event, on_snapshot with each snapshot as it is published (about
+  // once a second). For a run log; keep them short.
+  void (*on_event)(const char *text) = nullptr;
+  void (*on_snapshot)(const Snapshot &s) = nullptr;
 };
 
 // Starts aria2 in its own task. Call once, after the network is up and the

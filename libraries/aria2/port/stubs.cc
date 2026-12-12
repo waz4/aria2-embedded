@@ -65,3 +65,5 @@ extern "C" int a2_getnameinfo(const struct sockaddr *sa, socklen_t salen, char *
   return 0;
 }
 
+extern "C" __attribute__((weak)) void a2_note(const char *, ...) {}
+extern "C" __attribute__((weak)) unsigned a2_net_epoch(void) { return 0; }

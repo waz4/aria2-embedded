@@ -31,6 +31,16 @@ int a2_getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, sockl
                    socklen_t servlen, int flags);
 #define getnameinfo a2_getnameinfo
 
+// Why aria2 dropped a peer, a bad piece, an IP banned (patch 0009): logged at
+// debug level upstream, which the board can't afford. Does nothing unless the
+// firmware defines it (ESPTorrent puts them in its run log).
+void a2_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// Bumped by the firmware each time Wi-Fi comes back (patch 0010), so every
+// download announces at once instead of waiting out aria2's interval. Always 0
+// unless the firmware defines it.
+unsigned a2_net_epoch(void);
+
 #ifdef __cplusplus
 }
 #endif
