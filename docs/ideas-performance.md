@@ -240,8 +240,8 @@ Four 15-minute runs, alternating so the swarm's drift hits both sides: 64,
 - **It costs little**: 2–3 KB less internal heap at the lowest, and up to
   ~270 KB of data waiting in lwIP (in PSRAM) at peaks, against ~110 KB.
   Out-of-order segments stayed far from PR #1's stall level of 32.
-- So N7 is worth making the default in the fast builds; that is one line in
-  `idf/sdkconfig.fast` and a full ESP-IDF rebuild (~9 minutes).
+- So N7 is now the default in the fast builds (`idf/sdkconfig.fast`), and
+  the `wnd64` environment used for the comparison is gone.
 
 ## Where the time goes now (estimates, before P1)
 
@@ -436,7 +436,7 @@ running out of RX buffers. PR #1 confirmed that and fixed it with
 The earlier measurement (370 against 372 KB/s) stands, so this goes back to
 "not again" unless P1 shows the driver dropping frames with the copy on.
 
-### N7. 64 KB TCP window, for far peers only
+### N7. 64 KB TCP window: done, the default in fast builds
 
 - **What:** 32 KB lets a peer send ~650 KB/s at 50 ms round trip, ~220 KB/s at
   150 ms. lwIP takes up to 65535 without window scaling.
@@ -828,7 +828,7 @@ so the swarm sets the speed. Ideas about peers (N3, N7, U3) are first; CPU
 ideas wait until downloads pass ~1.5 MB/s. C4 is back at 9.
 
 *After N7 (2026-12-11):* the 64 KB window won both pairs (+21%, +45%), so it
-left the list; it should become the default in `sdkconfig.fast`. S4 joined at
+left the list and is the default in `sdkconfig.fast`. S4 joined at
 7.
 
 Next in line: B2 (join Wi-Fi faster).
@@ -838,7 +838,7 @@ alone on core 1).
 ## In the code
 
 Only the defaults, `A2E_PROFILE`, `A2E_TASK_CORE`, `A2_SHA1_MBEDTLS`,
-`A2E_MAX_PEERS`, `A2E_UDP_LOG`, `A2E_TCP_SINK` and the `wnd64` environment have run on the board (2026-12-11); the other flags are built but
+`A2E_MAX_PEERS`, `A2E_UDP_LOG` and `A2E_TCP_SINK` have run on the board (2026-12-11); the other flags are built but
 not run. `pio run -e waveshare_amoled_18_fast`
 builds in `examples/serial` with all the flags below on at once. Settings that
 could change behaviour are off unless a build flag turns them on, so each idea
@@ -862,7 +862,7 @@ PLATFORMIO_BUILD_FLAGS="-DA2E_PROFILE -DA2E_UDP_LOG=4950 -DA2E_MAX_PEERS=16" pio
 | N8 | `examples/serial/src/main.cpp`: `WiFi.setSleep(false)` | no: the USB serial output stopped in both runs | `-DA2E_WIFI_NO_SLEEP` |
 | (bench) | `examples/serial/src/main.cpp`: status by UDP, commands from it; `tools/bench_serial.py` | no | `-DA2E_UDP_LOG=4950` |
 | P2 | `examples/serial/src/main.cpp`: a TCP sink; `tools/wifi_sink_send.py` sends to it | no | `-DA2E_TCP_SINK=5001`, then `wifi_sink_send.py BOARD_IP` |
-| N7 | `idf/sdkconfig.wnd64`, added on top of `sdkconfig.fast` by `CMakeLists.txt` (`A2E_SDKCONFIG_EXTRA`) | no: measured faster, not yet the default | `pio run -e waveshare_amoled_18_fast_wnd64` |
+| N7 | `idf/sdkconfig.fast`: `CONFIG_LWIP_TCP_WND_DEFAULT=65535`, receive mailbox 64 | yes, `*_fast` builds: measured faster | an environment can add a settings file on top with `board_build.cmake_extra_args = -DA2E_SDKCONFIG_EXTRA=<file in idf/>` |
 
 The two lines `A2E_PROFILE` prints:
 

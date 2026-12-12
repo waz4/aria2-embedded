@@ -19,14 +19,17 @@ CONFIG_PARTITION_TABLE_FILENAME="idf/default_16MB.csv"
 # ---- TCP window ----------------------------------------------------------------
 # Arduino's 5760-byte receive window (4 segments) let a peer have at most 5.7 KB
 # on its way: 115 KB/s at 50 ms round trip, 40 KB/s at 150 ms, however many
-# requests aria2 keeps open. 32 KB lifts that to ~650 KB/s and ~220 KB/s a peer.
+# requests aria2 keeps open. 32 KB lifts that to ~650 KB/s and ~220 KB/s a peer;
+# 65535, the most lwIP takes without window scaling, to ~1.3 MB/s and ~430 KB/s.
+# Measured against 32 KB (docs/ideas-performance.md, N7): ~925 KB/s at full
+# speed against 790 and 640, 15% less CPU per KB, 2-3 KB less internal heap.
 # lwIP and Wi-Fi may take PSRAM (CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y), so the
 # buffered data does not come out of internal RAM.
-CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_WND_DEFAULT=65535
 # Uploads: peers that unchoke whoever uploads to them (most of them) rank us by it.
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
-# Queues sized for the window: 32 KB is ~23 segments.
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+# Queues sized for the window: 64 KB is ~45 segments.
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
 CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=8

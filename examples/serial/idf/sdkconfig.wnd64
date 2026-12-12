@@ -1,7 +1,0 @@
-# N7 in docs/ideas-performance.md: a 64 KB TCP receive window instead of 32 KB,
-# for the waveshare_amoled_18_fast_wnd64 environment only (on top of
-# sdkconfig.fast). 65535 is the most lwIP takes without window scaling: ~45
-# segments, so the receive mailbox doubles too. A peer 150 ms away can then
-# send ~430 KB/s instead of ~220.
-CONFIG_LWIP_TCP_WND_DEFAULT=65535
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
