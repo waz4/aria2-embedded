@@ -114,7 +114,7 @@ Not the CPU: the network stack's build settings, and how blocks reach the card.
 
 - **The TCP window.** Arduino-ESP32's prebuilt libraries have a 5.7 KB receive
   window, which caps each peer at 40–115 KB/s at internet round-trip times. The
-  examples' `*_fast` environments compile ESP-IDF from source with a 32 KB
+  examples' `*_fast` environments compile ESP-IDF from source with a 64 KB
   window and 32 sockets instead of 16 (`idf/sdkconfig.fast`), which nearly
   doubles the speed. Copy that setup into your project to get it.
 - **Sockets.** Peers, the listening socket, DHT, trackers and your own web

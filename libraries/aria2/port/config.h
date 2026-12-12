@@ -29,6 +29,12 @@
 #define USE_INTERNAL_BIGNUM 1
 #define USE_INTERNAL_ARC4 1
 #define USE_INTERNAL_MD 1
+// SHA-1 (piece hashes, integrity checks) through mbedtls, which ESP-IDF runs on
+// the chip's SHA accelerator (patches/0007). Measured: as fast or faster than
+// aria2's own SHA-1 (docs/optimisations.md). -DA2_SHA1_SOFTWARE for aria2's own.
+#ifndef A2_SHA1_SOFTWARE
+#define A2_SHA1_MBEDTLS 1
+#endif
 
 // Headers newlib and lwIP provide
 #define HAVE_ARPA_INET_H 1
