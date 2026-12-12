@@ -1,0 +1,65 @@
+diff --git a/src/InternalMessageDigestImpl.cc b/src/InternalMessageDigestImpl.cc
+index 7cc3393..182a2e4 100644
+--- a/src/InternalMessageDigestImpl.cc
++++ b/src/InternalMessageDigestImpl.cc
+@@ -39,6 +39,10 @@
+ 
+ #include "Adler32MessageDigestImpl.h"
+ 
++#ifdef A2_SHA1_MBEDTLS
++#  include <mbedtls/sha1.h>
++#endif // A2_SHA1_MBEDTLS
++
+ namespace {
+ using namespace aria2;
+ using namespace crypto;
+@@ -78,7 +82,49 @@ private:
+ };
+ 
+ typedef MessageDigestBase<hash::algoMD5> MessageDigestMD5;
++#ifdef A2_SHA1_MBEDTLS
++// SHA-1 (piece hashes, the integrity check) through mbedtls, which ESP-IDF
++// runs on the chip's SHA accelerator (CONFIG_MBEDTLS_HARDWARE_SHA), instead of
++// aria2's own software SHA-1. port/config.h defines A2_SHA1_MBEDTLS.
++class MessageDigestSHA1 : public MessageDigestImpl {
++public:
++  MessageDigestSHA1()
++  {
++    mbedtls_sha1_init(&ctx_);
++    mbedtls_sha1_starts(&ctx_);
++  }
++  virtual ~MessageDigestSHA1() { mbedtls_sha1_free(&ctx_); }
++
++  static size_t length() { return 20; }
++
++  virtual size_t getDigestLength() const CXX11_OVERRIDE { return length(); }
++
++  virtual void reset() CXX11_OVERRIDE
++  {
++    mbedtls_sha1_free(&ctx_);
++    mbedtls_sha1_init(&ctx_);
++    mbedtls_sha1_starts(&ctx_);
++  }
++
++  virtual void update(const void* data, size_t length) CXX11_OVERRIDE
++  {
++    mbedtls_sha1_update(&ctx_, static_cast<const unsigned char*>(data),
++                        length);
++  }
++
++  virtual void digest(unsigned char* md) CXX11_OVERRIDE
++  {
++    mbedtls_sha1_finish(&ctx_, md);
++    // As aria2's own SHA-1 does after finalize(): ready for the next message.
++    reset();
++  }
++
++private:
++  mbedtls_sha1_context ctx_;
++};
++#else  // !A2_SHA1_MBEDTLS
+ typedef MessageDigestBase<hash::algoSHA1> MessageDigestSHA1;
++#endif // !A2_SHA1_MBEDTLS
+ typedef MessageDigestBase<hash::algoSHA224> MessageDigestSHA224;
+ typedef MessageDigestBase<hash::algoSHA256> MessageDigestSHA256;
+ typedef MessageDigestBase<hash::algoSHA384> MessageDigestSHA384;

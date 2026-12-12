@@ -187,6 +187,16 @@ These apply to every firmware that uses it.
 - **Existing checkouts:** the build fetches and patches aria2 again when
   `patches/` changes (`aria2/fetch.py`), so they get this patch on their next build.
 
+**SHA-1 on the chip's accelerator** (`aria2/patches/0007-*.patch`, on in
+`aria2/port/config.h`)
+- **What:** piece hashes and integrity checks go through mbedtls, which ESP-IDF
+  runs on the SHA accelerator, instead of aria2's own SHA-1.
+- **Measured** (two runs, same day and swarm): 784 KB/s against 708 over 15
+  minutes, 950 against 929 over the last 5. aria2's CPU per 100 KB/s was about
+  the same (8.1% against 7.9%), so most of the speed gap is likely the swarm:
+  as fast or faster, not clearly faster.
+- **Back to aria2's own:** build with `-DA2_SHA1_SOFTWARE`.
+
 **Integrity checks read 64 KB at a time** (`aria2/patches/0008-*.patch`)
 - **Before:** 4 KB reads into a stack buffer, so checking a torrent already on
   the card made sixteen times the FatFs and SD calls.
@@ -238,8 +248,6 @@ with `lru_purge_enable`)
   the prebuilt config has it in its deprecated section, so a source build
   would otherwise get ESP-IDF's default of 16.
 
-- **SHA-1 on the S3's accelerator** (through mbedtls): aria2 used as much
-  CPU per KB as with its own SHA-1 (8.1% against 7.9% per 100 KB/s).
 - **16 peers instead of 8** (`max_peers`): full speed in ~3 minutes instead of
   ~7, but no higher, and two torrents used 29 of the 32 TCP connections. The
   default stays 8.
