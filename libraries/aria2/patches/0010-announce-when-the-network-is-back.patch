@@ -1,0 +1,92 @@
+Announces again as soon as the network is back: the firmware bumps
+a2_net_epoch() (port/esp_port.h) once traffic flows after Wi-Fi rejoins. A
+tracker request sent while it was down is stopped instead of hanging until
+the tracker timeouts, and the next announce goes out at once instead of up
+to 2 min later.
+
+diff --git a/src/DefaultBtAnnounce.cc b/src/DefaultBtAnnounce.cc
+index 98d4ac0..4a56fee 100644
+--- a/src/DefaultBtAnnounce.cc
++++ b/src/DefaultBtAnnounce.cc
+@@ -64,6 +64,7 @@ DefaultBtAnnounce::DefaultBtAnnounce(DownloadContext* downloadContext,
+       prevAnnounceTimer_(Timer::zero()),
+       interval_(DEFAULT_ANNOUNCE_INTERVAL),
+       minInterval_(DEFAULT_ANNOUNCE_INTERVAL),
++      netEpoch_(a2_net_epoch()),
+       userDefinedInterval_(0_s),
+       complete_(0),
+       incomplete_(0),
+@@ -78,6 +79,16 @@ DefaultBtAnnounce::~DefaultBtAnnounce() = default;
+ 
+ bool DefaultBtAnnounce::isDefaultAnnounceReady()
+ {
++  // The network came back (patch 0010): announce now rather than after the
++  // up to 2 min that aria2 waits once it has no peers left. This is asked
++  // twice per announce (isAnnounceReady, then getAnnounceUrl), so it moves the
++  // timer back instead of answering true just once.
++  if (trackers_ == 0 && netEpoch_ != a2_net_epoch()) {
++    netEpoch_ = a2_net_epoch();
++    prevAnnounceTimer_ = Timer::zero();
++    announceList_.resetTier();
++    a2_note("network back: announcing again");
++  }
+   return (trackers_ == 0 &&
+           prevAnnounceTimer_.difference(global::wallclock()) >=
+               (userDefinedInterval_.count() == 0 ? minInterval_
+diff --git a/src/DefaultBtAnnounce.h b/src/DefaultBtAnnounce.h
+index c90adcc..07ccfc9 100644
+--- a/src/DefaultBtAnnounce.h
++++ b/src/DefaultBtAnnounce.h
+@@ -55,6 +55,7 @@ private:
+   Timer prevAnnounceTimer_;
+   std::chrono::seconds interval_;
+   std::chrono::seconds minInterval_;
++  unsigned netEpoch_;  // a2_net_epoch() at the last announce
+   std::chrono::seconds userDefinedInterval_;
+   int complete_;
+   int incomplete_;
+diff --git a/src/TrackerWatcherCommand.cc b/src/TrackerWatcherCommand.cc
+index 960a377..32a0321 100644
+--- a/src/TrackerWatcherCommand.cc
++++ b/src/TrackerWatcherCommand.cc
+@@ -190,7 +190,8 @@ TrackerWatcherCommand::TrackerWatcherCommand(cuid_t cuid,
+     : Command(cuid),
+       requestGroup_(requestGroup),
+       e_(e),
+-      udpTrackerClient_(e_->getBtRegistry()->getUDPTrackerClient())
++      udpTrackerClient_(e_->getBtRegistry()->getUDPTrackerClient()),
++      netEpoch_(a2_net_epoch())
+ {
+   requestGroup_->increaseNumCommand();
+   if (udpTrackerClient_) {
+@@ -226,9 +227,18 @@ bool TrackerWatcherCommand::execute()
+     A2_LOG_DEBUG("no more announce");
+     return true;
+   }
++  if (trackerRequest_ && !trackerRequest_->stopped() &&
++      netEpoch_ != a2_net_epoch()) {
++    // Sent while the network was down (patch 0010): it would hang until the
++    // tracker timeouts, up to 2 min. Stop it so the announce goes out now.
++    netEpoch_ = a2_net_epoch();
++    a2_note("network back: stopping a tracker request sent while it was down");
++    trackerRequest_->stop(e_);
++  }
+   if (!trackerRequest_) {
+     trackerRequest_ = createAnnounce(e_);
+     if (trackerRequest_) {
++      netEpoch_ = a2_net_epoch();
+       trackerRequest_->issue(e_);
+       A2_LOG_DEBUG("tracker request created");
+     }
+diff --git a/src/TrackerWatcherCommand.h b/src/TrackerWatcherCommand.h
+index bd87741..4b84efc 100644
+--- a/src/TrackerWatcherCommand.h
++++ b/src/TrackerWatcherCommand.h
+@@ -116,6 +116,7 @@ private:
+   std::shared_ptr<BtAnnounce> btAnnounce_;
+ 
+   std::unique_ptr<AnnRequest> trackerRequest_;
++  unsigned netEpoch_;  // a2_net_epoch() when trackerRequest_ was issued
+ 
+   /**
+    * Returns a command for announce request. Returns 0 if no announce request

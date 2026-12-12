@@ -1,0 +1,49 @@
+Calls a2_note() (port/esp_port.h) when a peer is dropped, with the reason,
+when a piece fails its hash check, and when an IP is banned for it. Upstream
+logs these only at debug level, too much output for the board; the firmware
+puts these few lines in its run log instead.
+
+diff --git a/src/BtPieceMessage.cc b/src/BtPieceMessage.cc
+index c63ef91..0ec1e72 100644
+--- a/src/BtPieceMessage.cc
++++ b/src/BtPieceMessage.cc
+@@ -139,6 +139,9 @@ void BtPieceMessage::doReceivedAction()
+       }
+       else {
+         onWrongPiece(piece);
++        a2_note("bad piece %lu from %s:%u",
++                static_cast<unsigned long>(piece->getIndex()),
++                getPeer()->getIPAddress().c_str(), getPeer()->getPort());
+         peerStorage_->addBadPeer(getPeer()->getIPAddress());
+         throw DL_ABORT_EX("Bad piece hash.");
+       }
+diff --git a/src/DefaultPeerStorage.cc b/src/DefaultPeerStorage.cc
+index b4a9fc0..cfeb6e2 100644
+--- a/src/DefaultPeerStorage.cc
++++ b/src/DefaultPeerStorage.cc
+@@ -251,8 +251,10 @@ void DefaultPeerStorage::addBadPeer(const std::string& ipaddr)
+   A2_LOG_DEBUG(fmt("Added %s as bad peer", ipaddr.c_str()));
+   // We use variable timeout to avoid many bad peers wake up at once.
+   auto t = global::wallclock();
+-  t.advance(std::chrono::seconds(
+-      std::max(SimpleRandomizer::getInstance()->getRandomNumber(601), 120L)));
++  const auto secs =
++      std::max(SimpleRandomizer::getInstance()->getRandomNumber(601), 120L);
++  a2_note("ban %s for %ld s", ipaddr.c_str(), static_cast<long>(secs));
++  t.advance(std::chrono::seconds(secs));
+ 
+   badPeers_[ipaddr] = std::move(t);
+ }
+diff --git a/src/PeerAbstractCommand.cc b/src/PeerAbstractCommand.cc
+index 6ab8aa7..1a52cd4 100644
+--- a/src/PeerAbstractCommand.cc
++++ b/src/PeerAbstractCommand.cc
+@@ -107,6 +107,8 @@ bool PeerAbstractCommand::execute()
+   }
+   catch (RecoverableException& err) {
+     A2_LOG_DEBUG_EX(fmt(MSG_TORRENT_DOWNLOAD_ABORTED, getCuid()), err);
++    a2_note("drop %s:%u %s", peer_->getIPAddress().c_str(), peer_->getPort(),
++            err.what());
+     A2_LOG_DEBUG(fmt(MSG_PEER_BANNED, getCuid(), peer_->getIPAddress().c_str(),
+                      peer_->getPort()));
+     onAbort();
