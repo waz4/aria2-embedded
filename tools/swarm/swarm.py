@@ -13,7 +13,7 @@ adds the torrent by magnet link, turns on the board's own run log, polls once a
 second, and writes everything to tools/swarm/.swarm/runs/. See README.md beside
 this file. Python 3 standard library only.
 """
-import argparse, asyncio, hashlib, json, os, random, socket, statistics, struct, sys, time
+import argparse, asyncio, atexit, hashlib, json, os, random, socket, statistics, struct, sys, time
 import urllib.parse, urllib.request
 from collections import deque
 
@@ -569,6 +569,18 @@ def cmd_bench(a):
             if not [x for x in board.state()['list'] if x['name'] == name]: break
         before = board.state()
     known = {x['gid'] for x in before['list']}
+    # The board's other torrents would hold the "running at once" slots (the new
+    # one would wait behind them) and share its Wi-Fi: paused for the run, and
+    # resumed after it, even if bench stops early.
+    others = [] if a.keep_others else [x['gid'] for x in before['list'] if x['state'] in ('metadata', 'downloading', 'waiting', 'seeding')]
+    if others:
+        print('Pausing the board\'s %d other active torrents for the run' % len(others))
+        for g in others: board.act(g, 'pause')
+        def resume_others():
+            if not others: return
+            for g in others: retry('resuming %s' % g, lambda g=g: board.act(g, 'resume'), 30)
+            print('Resumed the board\'s %d other torrents' % len(others)); others.clear()
+        atexit.register(resume_others)
 
     ev_next = swarm_stats(swarm, '?reset=1')['next']
     t_a = time.time(); run_n, board_ms0 = board.runlog_on(tag, a.timeout + 300); t_b = time.time()
@@ -686,7 +698,7 @@ def cmd_bench(a):
         p10_kbps=round(pct(downs, 10) / KB, 1), p50_kbps=round(pct(downs, 50) / KB, 1), p90_kbps=round(pct(downs, 90) / KB, 1),
         stdev_kbps=round(statistics.pstdev(downs) / KB, 1) if downs else None,
         stalls=stalls, stall_secs=stall_s, poll_gaps=gap_runs, poll_gap_secs=gaps,
-        swarm_sent=sum(sent.values()), overhead=round(sum(sent.values()) / total, 3) if total else None,
+        paused_others=len(others), swarm_sent=sum(sent.values()), overhead=round(sum(sent.values()) / total, 3) if total else None,
         swarm_sent_by_port=sent,
         swarm_connects=sum(1 for e in events if e['kind'] == 'connect'), swarm_disconnects=sum(1 for e in events if e['kind'] == 'disconnect'),
         swarm_encrypted=sum(1 for e in events if e['kind'] == 'connect' and e.get('enc') == 'mse'),
@@ -702,6 +714,7 @@ def cmd_bench(a):
     print('\nFiles: %s.{live.csv,board.csv,events.json,summary.json,serial.log}' % base)
     if a.cleanup:
         for g in gids: retry('deleting', lambda g=g: board.act(g, 'delete'), 30)
+    if others: resume_others()
 
 # ---- command line ----------------------------------------------------------------------------
 
@@ -734,6 +747,7 @@ def main():
     b.add_argument('--timeout', type=int, default=3600); b.add_argument('--tag', help='label for the run files')
     b.add_argument('--fresh', action='store_true', help='delete the torrent (and its files) on the board first')
     b.add_argument('--cleanup', action='store_true', help='delete it again at the end')
+    b.add_argument('--keep-others', action='store_true', help="leave the board's other torrents running (by default they are paused for the run)")
     b.add_argument('--drop-at', type=int, metavar='SECS', help="drop the board's Wi-Fi this long after adding, and time how long until data flows again")
     a = ap.parse_args()
     {'make': cmd_make, 'serve': cmd_serve, 'bench': cmd_bench}[a.cmd](a)

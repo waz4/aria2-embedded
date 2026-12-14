@@ -88,12 +88,16 @@ the board's Wi-Fi is down. It:
 1. asks the board for its state (`j`). With `--fresh` it first deletes any
    earlier copy of the torrent and its files; without it, it stops if one is
    there.
-2. starts the board's run log (`R1`).
-3. adds the torrent by magnet link. The serial port can't carry the
+2. pauses the board's other active torrents (`A pause`). Otherwise they would
+   hold the engine's "running at once" slots, leaving the test torrent
+   waiting, and share the board's Wi-Fi. It resumes them at the end, even if
+   bench stops early. `--keep-others` leaves them running.
+3. starts the board's run log (`R1`).
+4. adds the torrent by magnet link. The serial port can't carry the
    `.torrent` file, so the board fetches the file list from the seeders.
-4. polls the board and the swarm once a second until the torrent is complete,
+5. polls the board and the swarm once a second until the torrent is complete,
    or `--timeout` (an hour) runs out.
-5. stops the run log (`R0`), fetches it (`L<n>`), and writes:
+6. stops the run log (`R0`), fetches it (`L<n>`), and writes:
 
 | File in `tools/swarm/.swarm/runs/<time>-<tag>.*` | What it has |
 |---|---|
@@ -120,6 +124,11 @@ drops the board's Wi-Fi (`w`) that far into the run. It then records
 **All the seeders share this computer's address.** After a bad piece, aria2
 bans the IP for 2–10 minutes (`BtPieceMessage.cc`). One ban stalls the whole
 local swarm, where a real swarm would lose one peer.
+
+**The board only has to reach this computer, not the other way round.** It
+makes every connection: to the tracker and to each seeder. A board behind a
+second router or a range extender with its own subnet works, as long as that
+network can reach this computer's address.
 
 **Keep this computer's address fixed.** The tracker's address is in the magnet
 link. If this computer gets a new address mid-run (a new DHCP lease, its Wi-Fi
