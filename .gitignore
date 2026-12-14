@@ -10,3 +10,5 @@ examples/*/include/secrets.h
 examples/*/sdkconfig.*
 examples/*/dependencies.lock
 examples/*/managed_components/
+# Local test swarm: generated data, torrents and run results (tools/swarm/swarm.py)
+tools/swarm/.swarm/

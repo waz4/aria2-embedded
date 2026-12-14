@@ -125,6 +125,10 @@ Not the CPU: the network stack's build settings, and how blocks reach the card.
 What each change gave, and what was tried and dropped, is in
 [docs/optimisations.md](docs/optimisations.md).
 
+To compare changes on equal terms, [`tools/swarm`](tools/swarm) runs a tracker
+and seeders on your computer, and drives a board running
+[`examples/bench`](examples/bench) through a download, one line a second.
+
 ## Try it
 
 The [`examples/serial`](examples/serial) program takes magnet links over USB and

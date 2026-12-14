@@ -23,6 +23,9 @@ that, the peers set the speed, not the board or the Wi-Fi.
   start, which depends as much on the peers as on the build. Speeds vary by
   about ±30% from one 15-minute run to the next.
 
+For measurements without the internet and the public swarm in the way, use the
+local swarm in [tools/swarm](../tools/swarm/README.md).
+
 Figures are in KB/s.
 
 | Build | Last 5 min | Whole run |
